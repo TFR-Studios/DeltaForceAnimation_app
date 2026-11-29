@@ -370,6 +370,43 @@ release\
 > (`ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`);在命令行手工装的话自己 `set` 一下即可,
 > 或者删掉这两个变量走直连。
 
+### 本机专属模块(音频提取 / 图标提取)
+
+这两个功能直接读游戏自带的 `pak`(解 Oodle、解图集、vgmstream 解码),**源码不进公开仓库**:
+
+```text
+src/features/audio/   src/features/icons/     # 前端页面(功能模块)
+electron/audio/       electron/icons/         # 主进程:pak 读取、解码、PNG 编码
+tools/verify-icons.mjs tool/check-icons-parser.mjs tools/fixtures/icons/ …
+```
+
+它们写在 `.gitignore` 里,只存在于维护者本机。由此产生两条行为:
+
+| 场景 | 结果 |
+|---|---|
+| 本机 `npm run dist` | 四个目录都在 → 产物里带「音频提取」「图标提取」两格(缺了这两个目录才会少) |
+| 从公开仓库克隆后构建 | 目录不存在 → 应用照常启动,导航轨只是少两格;`electron/main.cjs` 用 `optionalRequire` 加载服务,不会报错 |
+| CI 出包 | 默认同上(不含两格);配置仓库 secret `DFAE_LOCAL_FEATURES`(上述目录打成 tar.gz 再 base64)后,`release.yml` 会先解开再构建 |
+
+> 想让**自己这台机器**打的包和公开构建一致(去掉这两格),把四个目录移走再 `npm run dist` 即可 ——
+> 构建前跑 `node tools/verify-modularity.mjs` 还能确认"删掉功能目录后入口与页面一起消失、构建照旧通过"。
+
+### 功能模块化:加一个功能 = 加一个目录
+
+导航轨、页面容器、路由**都不是写死的**:`src/features/registry.ts` 用 `import.meta.glob` 扫描
+`src/features/<id>/feature.ts`,再由 `src/features/nav.ts` 拼出导航。新增功能只要建一个目录:
+
+```ts
+// src/features/<id>/feature.ts
+export default {
+  id: 'demo', title: '演示', group: 'tools', order: 130,
+  icon: '<circle cx="12" cy="12" r="9"/>',
+  load: () => import('./page').then((m) => ({ mount: (host) => m.mount(host) })),
+} satisfies FeatureManifest;
+```
+
+删掉这个目录,入口、页面容器与路由一起消失,`tsc` 与 `vite build` 都不受影响
+(`node tools/verify-modularity.mjs` 会逐个删了再构建来守这条性质)。
 ### 打包配置在哪
 
 全部在 `package.json` 的 **`build`** 字段里(没有单独的 electron-builder 配置文件),几个关键取舍:
@@ -675,6 +712,8 @@ GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/rel
 ├── release/                   # 打包产物 + 自检报告(已 gitignore)
 ├── dist/                      # Vite 构建产物 = 站点本体(已 gitignore)
 ├── src/
+│   ├── features/              # 功能模块系统:types / registry(扫目录)/ nav(拼导航)/ core-nav
+│   │   └── <id>/feature.ts    #   一个功能一个目录;删掉即少一格入口(见「功能模块化」)
 │   ├── main.ts                # 动画编辑器全部逻辑(834 KB,文件开头有总览)
 │   ├── psd-document.ts        # 图片编辑器的数据层:ag-psd 解析 / 文字重排 / 图层合成
 │   ├── card-quad.ts           # 名片四角透视:单应矩阵 / 逐像素双线性采样
