@@ -40,20 +40,27 @@ jobs:
         run: npm ci
       # 音频提取 / 图标提取是**本机专属模块**:源码不进公开仓库(.gitignore),
       # 所以公开 CI 默认打出来的包不含这两格入口(应用照常启动,外壳自动少两格)。
-      # 想让 CI 也出带解包功能的安装包:把 src/features/audio、src/features/icons、
-      # electron/audio、electron/icons(以及 tools 里的图标/音频回归脚本)按**仓库相对路径**
-      # 打成 tar.gz -> base64,存进仓库 secret DFAE_LOCAL_FEATURES,这一步会就地解开。
+      # 想让 CI 也出带解包功能的安装包:把这两个模块放进一个**私有仓库**
+      # (目录结构与本仓库一致:src/features/audio、src/features/icons、electron/audio、electron/icons),
+      # 再配两个仓库 secret:
+      #   DFAE_LOCAL_REPO        私有仓库,形如 TFR-Studios/dfae-local-modules
+      #   DFAE_LOCAL_REPO_TOKEN  只读该仓库的 PAT(fine-grained,Contents: Read)
+      # secrets 有 64KB 限制,所以走私有仓库而不是把源码压成 base64 塞进 secret。
       - name: 注入本机专属模块(可选)
+        if: ${{ secrets.DFAE_LOCAL_REPO != '' }}
         shell: bash
         env:
-          DFAE_LOCAL_FEATURES: ${{ secrets.DFAE_LOCAL_FEATURES }}
+          LOCAL_REPO: ${{ secrets.DFAE_LOCAL_REPO }}
+          LOCAL_TOKEN: ${{ secrets.DFAE_LOCAL_REPO_TOKEN }}
         run: |
-          if [ -z "$DFAE_LOCAL_FEATURES" ]; then
-            echo "::notice::未配置 DFAE_LOCAL_FEATURES,本次构建不含音频 / 图标提取(公开仓库的预期形态)"
-            exit 0
-          fi
-          printf '%s' "$DFAE_LOCAL_FEATURES" | base64 -d > local-features.tgz
-          tar -xzf local-features.tgz
+          set -euo pipefail
+          git clone --depth 1 "https://x-access-token:${LOCAL_TOKEN}@github.com/${LOCAL_REPO}.git" .local-features
+          for dir in src/features/audio src/features/icons electron/audio electron/icons; do
+            rm -rf "$dir"
+            mkdir -p "$(dirname "$dir")"
+            cp -r ".local-features/$dir" "$dir"
+          done
+          rm -rf .local-features
           ls -d src/features/audio src/features/icons electron/audio electron/icons
       - name: 构建前端(类型检查 + Vite)
         run: npm run build

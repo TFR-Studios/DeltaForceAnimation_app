@@ -73,8 +73,8 @@ animations/animation_6/images/*.mp4
 #   electron/icons/       主进程:uasset/sprite 解析、图集解码、PNG 编码
 # 因此**只在本地构建**(npm run dist)的程序里带这两个功能;公开克隆里没有,
 # 外壳会自动少一格导航入口(main.cjs 用 optionalRequire 优雅降级)。
-# 想让 CI 也打出带解包功能的安装包:在仓库 secrets 里提供 DFAE_LOCAL_FEATURES
-# (base64 的 tar.gz,包含上面四个目录),release.yml 的「注入本机专属模块」一步会解进去。
+# 想让 CI 也打出带解包功能的安装包:把这四个目录放进一个**私有仓库**,再配两个 secret
+# (DFAE_LOCAL_REPO / DFAE_LOCAL_REPO_TOKEN),release.yml 的「注入本机专属模块」一步会克隆进来。
 /src/features/audio/
 /src/features/icons/
 /electron/audio/

@@ -386,7 +386,7 @@ tools/verify-icons.mjs tool/check-icons-parser.mjs tools/fixtures/icons/ …
 |---|---|
 | 本机 `npm run dist` | 四个目录都在 → 产物里带「音频提取」「图标提取」两格(缺了这两个目录才会少) |
 | 从公开仓库克隆后构建 | 目录不存在 → 应用照常启动,导航轨只是少两格;`electron/main.cjs` 用 `optionalRequire` 加载服务,不会报错 |
-| CI 出包 | 默认同上(不含两格);配置仓库 secret `DFAE_LOCAL_FEATURES`(上述目录打成 tar.gz 再 base64)后,`release.yml` 会先解开再构建 |
+| CI 出包 | 默认同上(不含两格);把这两个模块放进一个私有仓库,再配 secret `DFAE_LOCAL_REPO` + `DFAE_LOCAL_REPO_TOKEN`(只读 PAT),`release.yml` 会先克隆进来再构建(secrets 有 64KB 上限,所以不塞 base64) |
 
 > 想让**自己这台机器**打的包和公开构建一致(去掉这两格),把四个目录移走再 `npm run dist` 即可 ——
 > 构建前跑 `node tools/verify-modularity.mjs` 还能确认"删掉功能目录后入口与页面一起消失、构建照旧通过"。
