@@ -365,6 +365,35 @@ release\
 └── smoke\                                     # 自检报告(跑过 app:smoke 才有)
 ```
 
+#### Linux 端打包
+
+在 Linux（x64）环境下，复用同一套 Electron 外壳打包：
+
+```bash
+npm ci                    # 或 npm install
+npm run dist:linux        # 打包:AppImage + .deb + .pkg.tar.zst + .tar.gz,结束后清理旧版本包
+npm run dist:linux:appimage  # 仅打 AppImage
+npm run dist:linux:deb       # 仅打 .deb
+npm run dist:linux:arch      # 仅打 Arch Linux .pkg.tar.zst
+npm run dist:linux:dir       # 仅出免安装目录 release/linux-unpacked/
+```
+
+`npm run dist:linux` 的产物：
+
+```text
+release/
+├── linux-unpacked/                                       # 免安装目录
+├── DeltaForceAnimationEditor-<版本>-linux-x86_64.AppImage # 通用便携单文件(chmod +x 直接运行)
+├── DeltaForceAnimationEditor-<版本>-linux-amd64.deb       # Debian / Ubuntu 安装包
+├── DeltaForceAnimationEditor-<版本>-linux-x86_64.pkg.tar.zst # Arch Linux 安装包(sudo pacman -U 安装)
+└── DeltaForceAnimationEditor-<版本>-linux-x64.tar.gz      # 免安装压缩包(通用)
+```
+
+> **Linux 说明**：
+> - 动画编辑、图片编辑、MP4/透明 AVI 导出、下载历史、日志持久化与检查更新均与 Windows 端功能对齐；
+> - 音频提取 / UI 图标提取依赖 Oodle 解压库与 `vgmstream-cli`：Linux 端无法直接加载 Windows 游戏自带的 `oo2core_*.dll`，可通过环境变量 `DFAE_OODLE` 指定 Linux `.so` 共享库，并安装系统 `vgmstream-cli`（或在 `electron/audio/vendor/vgmstream/` 放入 Linux 版可执行文件）；
+> - 部分发行版运行 `AppImage` 需要 FUSE2（如 Ubuntu `libfuse2`），或直接解包 `--appimage-extract` / 使用 `.tar.gz`；若在容器或无用户命名空间环境下提示沙箱错误，可附加 `--no-sandbox`。
+
 > **依赖下载慢/卡住**:Electron 二进制(约 110 MB)与 electron-builder 的辅助包(winCodeSign / NSIS)默认从 GitHub 拉,
 > 国内网络容易卡。`构建应用.bat` 与 `开发模式.bat` 里已经预置了 npmmirror 镜像环境变量
 > (`ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR`);在命令行手工装的话自己 `set` 一下即可,
@@ -639,8 +668,10 @@ GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/rel
 | `node tools/verify-image-editor.mjs` | **图片编辑器回归**(常驻,56 项):导航格存在、内置 PSD 自动载入、文字列表与默认选中、没有打开文件 / 导出 PSD、4 张背景图切换与撤销(换背景后手机屏幕没有透明孔)、滚轮缩放 / 拖动平移 / 双击复位与选中框跟随、改文字/颜色/透明度的重绘与「已改」、导出中按钮忙碌态、导出结果卡与「打开文件夹」/关闭、**名片选择器 190 张 / 分类 / 搜索 / 键盘 / 等比·自由·透视三种模式 / 单角拖动 / 整体平移 / 旋转 / 复位 / 换背景位置不变 / Esc 焦点归还 / 导出整幅不透明且屏幕中心非黑**、撤销全部(含名片)、900px 单列与选择器收进视口、**手机底栏入口 / 舞台下控制条 / 分区 chips 跳转 / 双指捏合缩放 / 编辑区拉条折叠 / 名片触屏缩放 / 横屏左右分栏**;截图写进 `release/image-editor/` |
 | `npm run build` | 仅构建前端 → `dist/`(类型检查 + Vite) |
 | `npm run icons` | 生成 `build/icon.ico` / `icon.png` |
-| `npm run dist` | 打包:免安装目录 + 便携版 |
-| `npm run dist:dir` / `dist:portable` | 只打其中一种 |
+| `npm run dist` | 打包:Windows 免安装目录 + 便携版 + 安装版 |
+| `npm run dist:dir` / `dist:portable` | 只打 Windows 其中一种 |
+| `npm run dist:linux` | 打包:Linux AppImage + deb + Arch pkg.tar.zst + tar.gz |
+| `npm run dist:linux:dir` / `dist:linux:appimage` / `dist:linux:deb` / `dist:linux:arch` | 只打 Linux 其中一种 |
 | `npm run dev` / `preview` | 纯网页版工作流(浏览器里跑,和上游项目一致) |
 | `npm run tauri android build -- --debug --apk -t aarch64` | 出 Android 调试 APK(见 [Android 端](#android-端tauri-v2)) |
 | `npm run tauri android dev` | Android 真机热重载调试 |

@@ -122,7 +122,7 @@ class AudioService {
       return Promise.resolve({ ok: false, error: '先选择游戏目录' });
     }
     if (!oodle.find(gameDir)) {
-      return Promise.resolve({ ok: false, error: '没有找到游戏的 Oodle 解压库（DeltaForce/Binaries/Win64/oo2core_*_win64.dll），游戏可能没装完整' });
+      return Promise.resolve({ ok: false, error: oodle.missingMessage() });
     }
     this.building = new Promise((resolve) => {
       let worker;

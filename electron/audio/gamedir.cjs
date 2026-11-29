@@ -78,20 +78,37 @@ function fromRegistry() {
   return null;
 }
 
+function linuxCandidates() {
+  const home = os.homedir();
+  if (!home) return [];
+  return [
+    path.join(home, '.local', 'share', 'Steam', 'steamapps', 'common', 'Delta Force'),
+    path.join(home, '.steam', 'steam', 'steamapps', 'common', 'Delta Force'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'steamapps', 'common', 'Delta Force'),
+    path.join(home, 'Games', APP_FOLDER),
+  ];
+}
+
 /** 返回 { ok, dir, source } —— 找不到时 ok=false。 */
 function detect() {
   const env = process.env.DFAE_GAME_DIR;
   if (env && isValid(env)) return { ok: true, dir: env, source: '环境变量' };
-  for (const d of drives()) {
-    for (const rel of COMMON_REL) {
-      const p = path.join(d, rel);
+  if (process.platform === 'win32') {
+    for (const d of drives()) {
+      for (const rel of COMMON_REL) {
+        const p = path.join(d, rel);
+        if (isValid(p)) return { ok: true, dir: p, source: '常见安装位置' };
+      }
+    }
+    const dfv = fromDfViewer();
+    if (dfv) return { ok: true, dir: dfv, source: 'DFViewer 配置' };
+    const reg = fromRegistry();
+    if (reg) return { ok: true, dir: reg, source: '注册表' };
+  } else if (process.platform === 'linux') {
+    for (const p of linuxCandidates()) {
       if (isValid(p)) return { ok: true, dir: p, source: '常见安装位置' };
     }
   }
-  const dfv = fromDfViewer();
-  if (dfv) return { ok: true, dir: dfv, source: 'DFViewer 配置' };
-  const reg = fromRegistry();
-  if (reg) return { ok: true, dir: reg, source: '注册表' };
   return { ok: false, dir: null, source: null };
 }
 

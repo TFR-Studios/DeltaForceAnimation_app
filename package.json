@@ -21,6 +21,11 @@
     "dist": "npm run build && electron-builder --win --x64 && node scripts/clean-release.mjs",
     "dist:dir": "npm run build && electron-builder --win dir --x64 && node scripts/clean-release.mjs",
     "dist:portable": "npm run build && electron-builder --win portable --x64 && node scripts/clean-release.mjs",
+    "dist:linux": "npm run build && electron-builder --linux --x64 && node scripts/build-arch-pkg.mjs && node scripts/clean-release.mjs",
+    "dist:linux:dir": "npm run build && electron-builder --linux dir --x64 && node scripts/clean-release.mjs",
+    "dist:linux:appimage": "npm run build && electron-builder --linux AppImage --x64 && node scripts/clean-release.mjs",
+    "dist:linux:deb": "npm run build && electron-builder --linux deb --x64 && node scripts/clean-release.mjs",
+    "dist:linux:arch": "npm run build && electron-builder --linux dir --x64 && node scripts/build-arch-pkg.mjs && node scripts/clean-release.mjs",
     "clean:release": "node scripts/clean-release.mjs",
     "tauri": "tauri"
   },
@@ -99,6 +104,51 @@
       "unpackDirName": "DeltaForceAnimationEditor",
       "requestExecutionLevel": "user",
       "splashImage": "build/splash.bmp"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "AudioVideo",
+      "executableName": "delta-force-animation-editor",
+      "maintainer": "TFR-Studios <noreply@tfr-studio.top>",
+      "desktop": {
+        "Name": "三角洲行动动画编辑器",
+        "Comment": "内置十套游戏动画的 Lottie 预览 / 编辑 / 视频导出",
+        "StartupWMClass": "delta-force-animation-editor"
+      },
+      "files": [
+        "electron/**/*",
+        "!electron/audio/vendor/vgmstream/*.exe",
+        "!electron/audio/vendor/vgmstream/*.dll",
+        "dist/**/*",
+        "package.json",
+        "!**/*.map",
+        "node_modules/koffi/**/*",
+        "!node_modules/koffi/build/koffi/win32_*",
+        "!node_modules/koffi/build/koffi/darwin_*",
+        "node_modules/texture2ddecoder-wasm/**/*",
+        "node_modules/@koromix/**/*"
+      ],
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "DeltaForceAnimationEditor-${version}-linux-${arch}.${ext}"
     }
   },
   "dependencies": {

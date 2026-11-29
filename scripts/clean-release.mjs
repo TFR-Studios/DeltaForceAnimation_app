@@ -21,11 +21,17 @@ const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const version = pkg.version;
 
 /* 匹配本项目 electron-builder 的产物名:
- *   DeltaForceAnimationEditor-Portable-1.0.2.exe
- *   DeltaForceAnimationEditor-Setup-1.0.2.exe / .exe.blockmap
- *   DeltaForceAnimationEditor-1.0.2-win-unpacked.zip
- * 也兼容 artifactName 中可能出现的 -x64 片段。 */
-const artifactRe = /^DeltaForceAnimationEditor-(?:Portable-|Setup-)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:-x64)?(?:\.exe(?:\.blockmap)?|-win-unpacked\.zip)$/;
+ *   Windows:
+ *     DeltaForceAnimationEditor-Portable-1.0.2.exe
+ *     DeltaForceAnimationEditor-Setup-1.0.2.exe / .exe.blockmap
+ *     DeltaForceAnimationEditor-1.0.2-win-unpacked.zip
+ *   Linux:
+ *     DeltaForceAnimationEditor-1.1.6-linux-x64.AppImage
+ *     DeltaForceAnimationEditor-1.1.6-linux-amd64.deb
+ *     DeltaForceAnimationEditor-1.1.6-linux-x86_64.pkg.tar.zst
+ *     DeltaForceAnimationEditor-1.1.6-linux-x64.tar.gz
+ * 也兼容 artifactName 中可能出现的 -x64/-amd64/-x86_64 片段。 */
+const artifactRe = /^DeltaForceAnimationEditor-(?:Portable-|Setup-)?(\d+\.\d+\.\d+(?:-(?!linux-|win-unpacked\b|x64\b|amd64\b|x86_64\b|arm64\b)[0-9A-Za-z.]+)?)(?:-(?:linux-)?(?:x64|amd64|x86_64|arm64))?(?:\.exe(?:\.blockmap)?|-win-unpacked\.zip|\.AppImage|\.deb|\.pkg\.tar\.zst|\.tar\.gz)$/;
 
 let names;
 try {

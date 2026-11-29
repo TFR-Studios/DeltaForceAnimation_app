@@ -47,6 +47,19 @@ const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 /* ---------------------------------------------------------------------------
  * 小工具
  * ------------------------------------------------------------------------- */
+const IS_WIN = process.platform === 'win32';
+
+/** 路径归一化键：Windows 不区分大小写，Linux/macOS 区分大小写。 */
+function normKey(p) {
+  const r = path.resolve(String(p || ''));
+  return IS_WIN ? r.toLowerCase() : r;
+}
+
+/** 文件名比较键：按平台决定是否折叠大小写。 */
+function normName(name) {
+  const s = String(name || '');
+  return IS_WIN ? s.toLowerCase() : s;
+}
 
 /** 目录是否可写。用真实写入探测,而不是 fs.access —— 权限位在 Windows 上不可靠。 */
 function canWriteDir(dir) {
@@ -85,9 +98,8 @@ function uniquePath(dir, filename, taken = new Set()) {
   const safe = sanitizeFilename(filename);
   const ext = path.extname(safe);
   const stem = ext ? safe.slice(0, -ext.length) : safe;
-  const lower = (p) => p.toLowerCase();
-  const occupied = new Set([...taken].map((p) => lower(path.basename(p))));
-  const exists = (p) => occupied.has(lower(path.basename(p))) || fs.existsSync(p);
+  const occupied = new Set([...taken].map((p) => normName(path.basename(p))));
+  const exists = (p) => occupied.has(normName(path.basename(p))) || fs.existsSync(p);
   let candidate = path.join(dir, safe);
   let n = 0;
   while (exists(candidate)) {
@@ -183,7 +195,7 @@ function writeHistory(file, history) {
  */
 function resolveAppDir(execPath) {
   const exe = String(execPath || '');
-  if (/[\\/]electron\.exe$/i.test(exe)) return path.dirname(path.dirname(exe));
+  if (/[\\/]electron(\.exe)?$/i.test(exe)) return path.dirname(path.dirname(exe));
   return path.dirname(exe);
 }
 
@@ -297,13 +309,13 @@ function importFromScan(history, dir) {
       }
     }
     const p = e.resolvedPath || e.path;
-    if (p) index.set(path.resolve(p).toLowerCase(), e);
-    if (e.rel) index.set(path.resolve(dir, path.basename(e.rel)).toLowerCase(), e);
-    if (e.name) index.set(path.resolve(dir, e.name).toLowerCase(), e);
+    if (p) index.set(normKey(p), e);
+    if (e.rel) index.set(normKey(path.join(dir, path.basename(e.rel))), e);
+    if (e.name) index.set(normKey(path.join(dir, e.name)), e);
   }
   let added = 0;
   for (const f of scanDir(dir)) {
-    const key = path.resolve(f.path).toLowerCase();
+    const key = normKey(f.path);
     if (index.has(key)) {
       // 已经在清单里:顺手把体积刷新一下(文件被外部改过时列表不会显示旧数字)
       index.get(key).size = f.size;
@@ -375,7 +387,7 @@ function resolveEntry(entry, dir, opts) {
  * 再深就变成全盘遍历,代价不可接受。命中体积或帧数任一即可,避免同名不同内容误判。
  */
 function findFile(entry, roots) {
-  const want = String(entry.name || '').toLowerCase();
+  const want = normName(entry.name || '');
   if (!want) return '';
   const wantSize = Number(entry.size) || 0;
   const wantFrames = entry.frames || null;
@@ -386,7 +398,7 @@ function findFile(entry, roots) {
   const seen = new Set();
   while (queue.length) {
     const { dir, depth } = queue.shift();
-    const key = path.resolve(dir).toLowerCase();
+    const key = normKey(dir);
     if (seen.has(key)) continue;
     seen.add(key);
     let names = [];
@@ -400,7 +412,7 @@ function findFile(entry, roots) {
         if (depth < 3) queue.push({ dir: full, depth: depth + 1 });
         continue;
       }
-      if (name.toLowerCase() !== want) continue;
+      if (normName(name) !== want) continue;
       if (wantSize && st.size !== wantSize) continue;
       if (wantFrames) {
         const f = readFrameCount(full);
@@ -509,11 +521,11 @@ function createDownloads(opts) {
     /** 这个路径是否已经登记过(用于避免 will-download 再登记一次同一条记录)。 */
     hasPath(p) {
       if (!p) return false;
-      const key = path.resolve(p).toLowerCase();
+      const key = normKey(p);
       history = readHistory(historyFile);
       return Object.values(history.entries).some((e) => {
         const q = e.resolvedPath || e.path;
-        return q && path.resolve(q).toLowerCase() === key;
+        return q && normKey(q) === key;
       });
     },
 
@@ -562,7 +574,7 @@ function createDownloads(opts) {
       const src = path.resolve(String(srcPath || ''));
       if (!fs.existsSync(src)) throw new Error('文件不存在: ' + src);
       let target = src;
-      if (path.resolve(path.dirname(src)).toLowerCase() !== path.resolve(dir).toLowerCase()) {
+      if (normKey(path.dirname(src)) !== normKey(dir)) {
         target = uniquePath(dir, path.basename(src));
         fs.copyFileSync(src, target);
       }
@@ -590,7 +602,7 @@ function createDownloads(opts) {
        * 于是同一个文件被扫描补录成第二条,列表里出现重复。 */
       let list = Object.values(history.entries);
       if (optsIn.deep) {
-        const roots = [path.dirname(dir), appDir, path.join(require('node:os').homedir(), 'Downloads')];
+        const roots = [path.dirname(dir), appDir, downloadsHome, path.join(require('node:os').homedir(), 'Downloads')];
         for (const e of list) resolveEntry(e, dir, { deep: true, deepRoots: roots });
       } else {
         for (const e of list) resolveEntry(e, dir, null);

@@ -469,6 +469,11 @@ function notifyDownloadsChanged(win) {
 function resolveExportAppDir() {
   const portableDir = process.env.PORTABLE_EXECUTABLE_DIR;
   if (portableDir && fs.existsSync(portableDir)) return portableDir;
+  const appImage = process.env.APPIMAGE;
+  if (appImage) {
+    const dir = path.dirname(appImage);
+    if (fs.existsSync(dir)) return dir;
+  }
   if (app.isPackaged) return path.dirname(process.execPath);
   return APP_ROOT;
 }
@@ -546,7 +551,7 @@ function loadAppIcon() {
 }
 
 async function bootstrap() {
-  app.setAppUserModelId(APP_ID);          // Windows 通知/任务栏归组要靠它
+  if (process.platform === 'win32') app.setAppUserModelId(APP_ID);          // Windows 通知/任务栏归组要靠它
 
   /* 日志持久化。放这里而不是模块顶层:目录在 app.getPath('userData') 下,
    * 必须等 ready 之后才是最终位置。初始化失败不阻塞启动 —— 日志是辅助能力,
@@ -843,8 +848,8 @@ function updateDownloadDir() {
   try { fs.mkdirSync(dir, { recursive: true }); } catch { /* 已存在 */ }
   return dir;
 }
-/** 便携版判定:electron-builder 给便携版注入 PORTABLE_EXECUTABLE_DIR。 */
-const IS_PORTABLE = !!process.env.PORTABLE_EXECUTABLE_DIR;
+/** 便携版判定:electron-builder 给 Windows 便携版注入 PORTABLE_EXECUTABLE_DIR,给 Linux AppImage 注入 APPIMAGE。 */
+const IS_PORTABLE = !!process.env.PORTABLE_EXECUTABLE_DIR || !!process.env.APPIMAGE;
 
 let updateJob = null; // { req, file, stream, cancelled, done }
 
@@ -877,7 +882,7 @@ ipcMain.handle('dfae:update-download', async (_e, arg) => {
     mlog('warn', '更新下载被拒绝:不在允许的下载站点内', parsed.hostname);
     return { ok: false, error: '不在允许的下载站点内: ' + parsed.hostname };
   }
-  if (!IS_PORTABLE && process.platform !== 'win32') return { ok: false, error: '当前平台不支持应用内安装' };
+  if (IS_PORTABLE || process.platform !== 'win32') return { ok: false, error: '当前平台或运行形态不支持应用内安装' };
 
   if (updateJob && !updateJob.done) {
     mlog('warn', '更新下载被拒绝:已经有一个下载在进行中');

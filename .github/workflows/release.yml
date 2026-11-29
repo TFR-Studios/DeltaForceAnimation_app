@@ -60,6 +60,41 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  linux:
+    name: Linux(Electron)
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: 安装依赖
+        run: npm ci
+      - name: 构建前端(类型检查 + Vite)
+        run: npm run build
+      - name: 打包(AppImage + deb + tar.gz + Arch pkg.tar.zst)
+        run: |
+          npx electron-builder --linux --x64 --publish never
+          node scripts/build-arch-pkg.mjs
+      - name: 整理产物
+        run: |
+          mkdir -p release-assets
+          for f in \
+            release/DeltaForceAnimationEditor-*-linux-*.AppImage \
+            release/DeltaForceAnimationEditor-*-linux-*.deb \
+            release/DeltaForceAnimationEditor-*-linux-*.pkg.tar.zst \
+            release/DeltaForceAnimationEditor-*-linux-*.tar.gz; do
+            [ -f "$f" ] && cp "$f" release-assets/
+          done
+          ls -lh release-assets
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: release-assets/*
+          if-no-files-found: error
+
   android:
     name: Android(arm64 release APK,已签名)
     needs: [verify]
@@ -121,7 +156,7 @@ jobs:
 
   publish:
     name: 建 Release 并挂附件
-    needs: [windows, android]
+    needs: [windows, linux, android]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     # 和 mirror-gitcode 工作流共用同一个 concurrency 组,避免两边同时 force push 抢 ref
@@ -220,7 +255,15 @@ jobs:
             exit 0
           fi
           ## 只认当前版本的包;GitCode 自带的 v1.1.4.zip / .tar.gz 这类源码包不计入
-          for want in "DeltaForceAnimationEditor-Setup-${VER}.exe" "DeltaForceAnimationEditor-Portable-${VER}.exe" "DeltaForceAnimationEditor-${VER}-win-unpacked.zip" "dfae-${VER}-arm64-v8a.apk"; do
+          for want in \
+            "DeltaForceAnimationEditor-Setup-${VER}.exe" \
+            "DeltaForceAnimationEditor-Portable-${VER}.exe" \
+            "DeltaForceAnimationEditor-${VER}-win-unpacked.zip" \
+            "DeltaForceAnimationEditor-${VER}-linux-x86_64.AppImage" \
+            "DeltaForceAnimationEditor-${VER}-linux-amd64.deb" \
+            "DeltaForceAnimationEditor-${VER}-linux-x86_64.pkg.tar.zst" \
+            "DeltaForceAnimationEditor-${VER}-linux-x64.tar.gz" \
+            "dfae-${VER}-arm64-v8a.apk"; do
             if printf '%s' "$BODY" | grep -qF "\"$want\""; then
               echo "已有: $want"
             else
@@ -229,7 +272,7 @@ jobs:
               exit 0
             fi
           done
-          echo "GitCode 上 $TAG 的四个安装包已齐全,跳过重复上传"
+          echo "GitCode 上 $TAG 的全部安装包已齐全,跳过重复上传"
           echo "ready=yes" >> "$GITHUB_OUTPUT"
       - name: 同步发行版到 GitCode
         if: steps.gitcode_precheck.outputs.ready != 'yes'

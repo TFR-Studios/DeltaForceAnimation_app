@@ -31,7 +31,7 @@ function fail(lines) {
 function artifactVersions(text) {
   const found = new Set();
   const patterns = [
-    /DeltaForceAnimationEditor-(?:Portable-|Setup-)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:-x64)?(?:-win-unpacked\.zip|\.exe)/g,
+    /DeltaForceAnimationEditor-(?:Portable-|Setup-)?(\d+\.\d+\.\d+(?:-(?!linux-|win-unpacked\b|x64\b|amd64\b|x86_64\b|arm64\b)[0-9A-Za-z.]+)?)(?:-(?:linux-)?(?:x64|amd64|x86_64|arm64))?(?:-win-unpacked\.zip|\.exe|\.AppImage|\.deb|\.pkg\.tar\.zst|\.tar\.gz)/g,
     /dfae-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-arm64/g,
   ];
   for (const re of patterns) {

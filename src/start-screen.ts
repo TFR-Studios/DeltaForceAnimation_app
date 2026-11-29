@@ -169,7 +169,12 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
    * 用户看见的是哪套 UI,版本渠道就写哪一套;平台判定同样手机优先 ——
    * 它决定更新检查去挑 APK 还是 Setup.exe,判错就会把 Windows 安装包塞到手机上。 */
   const desktopClient = hooks.isDesktopApp && !hooks.isMobile;
-  const platform: Platform = hooks.isMobile ? 'android' : desktopClient ? 'windows' : 'web';
+  const desktopPlatform = (window as { dfaeDesktop?: { platform?: string } }).dfaeDesktop?.platform;
+  const platform: Platform = hooks.isMobile
+    ? 'android'
+    : desktopClient
+      ? (desktopPlatform === 'linux' ? 'linux' : 'windows')
+      : 'web';
   const channel = hooks.isMobile ? '手机版' : desktopClient ? '桌面版' : '网页版';
   /** 「打开导出目录」是桌面客户端能力:手机上的落点是系统相册,没有可打开的文件夹 */
   const canOpenDir = hooks.hasExportDir && desktopClient;

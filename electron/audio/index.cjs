@@ -57,7 +57,7 @@ function keepDir(dir) {
 function buildIndex(gameRoot, opts, onProgress) {
   const vault = opts.vault;
   const dll = oodle.find(gameRoot);
-  if (!dll) throw new Error('没有找到 Oodle 解压库（游戏 Binaries/Win64/oo2core_*_win64.dll）');
+  if (!dll) throw new Error(oodle.missingMessage());
   oodle.init(dll);
 
   const dirs = pakDirs(gameRoot);

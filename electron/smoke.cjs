@@ -121,6 +121,7 @@ const PROBE_JS = `(async () => {
     },
     h264: {},
     aac: null,
+    opus: null,
   };
   const probe = async (cfg) => {
     try { const r = await window.VideoEncoder.isConfigSupported(cfg); return !!r.supported; }
@@ -136,6 +137,10 @@ const PROBE_JS = `(async () => {
       const r = await window.AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 });
       out.aac = !!r.supported;
     } catch (e) { out.aac = 'error: ' + (e && e.message ? e.message : String(e)); }
+    try {
+      const r = await window.AudioEncoder.isConfigSupported({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 });
+      out.opus = !!r.supported;
+    } catch (e) { out.opus = 'error: ' + (e && e.message ? e.message : String(e)); }
   }
   return out;
 })()`;
@@ -269,7 +274,11 @@ async function runSmoke(ctx) {
     if (!report.page.loadingHidden) failures.push('加载界面仍未隐藏');
     if (!report.page.exports.videoEncoder) failures.push('window.VideoEncoder 不存在');
     if (report.page.h264 && report.page.h264.high1080p60 !== true) failures.push('H.264 1080p60 编码配置不被支持:' + report.page.h264.high1080p60);
-    if (report.page.aac !== true) failures.push('AAC(mp4a.40.2)音频编码不被支持:' + report.page.aac);
+    if (process.platform === 'win32') {
+      if (report.page.aac !== true) failures.push('AAC(mp4a.40.2)音频编码不被支持:' + report.page.aac);
+    } else if (report.page.aac !== true && report.page.opus !== true) {
+      failures.push(`AAC/Opus 音频编码均不被支持: aac=${report.page.aac}, opus=${report.page.opus}`);
+    }
     if (!(report.page.stageSvgNodes > 50 || report.page.stageCanvas > 0)) failures.push('预览区没有渲染出动画节点(可能是数据没加载或渲染器出错)');
     if (!report.page.animName) failures.push('顶栏没有显示当前动画名,动画选择器可能没初始化');
     /* 下载列表(DOM 骨架 + 桥接)。骨架缺一个 id,面板就会静默打不开。 */

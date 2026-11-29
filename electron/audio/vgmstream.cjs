@@ -28,23 +28,14 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_CAPTURED_TEXT = 256 * 1024;
 const MAX_ERROR_TEXT = 4_000;
 
-/** vendor 目录的绝对路径。 */
-function dir() {
-  return VENDOR_DIR;
-}
-
-/**
- * vendor 中的 vgmstream-cli 是否可用。
- * 纯同步检查，不拉起进程：文件存在、非空、可访问、并且是 Windows PE（MZ）。
- * 真正的可运行性由 decodeToWav / probe 的错误结果反映。
- */
-function isAvailable() {
+/** 检查单个可执行路径是否有效。 */
+function isValidExecutable(filePath) {
   try {
-    const stat = fs.statSync(CLI_PATH);
+    const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size < 1024) return false;
-    fs.accessSync(CLI_PATH, fs.constants.X_OK);
+    fs.accessSync(filePath, fs.constants.X_OK);
     if (process.platform !== 'win32') return true;
-    const fd = fs.openSync(CLI_PATH, 'r');
+    const fd = fs.openSync(filePath, 'r');
     try {
       const signature = Buffer.alloc(2);
       const read = fs.readSync(fd, signature, 0, 2, 0);
@@ -55,6 +46,33 @@ function isAvailable() {
   } catch {
     return false;
   }
+}
+
+/** 解析可用的 vgmstream-cli 路径：优先 vendor 目录，Linux/macOS 回退搜索系统 PATH。 */
+function resolveCliPath() {
+  if (isValidExecutable(CLI_PATH)) return CLI_PATH;
+  if (process.platform !== 'win32') {
+    const envPath = String(process.env.PATH || '');
+    for (const entry of envPath.split(path.delimiter)) {
+      if (!entry) continue;
+      const candidate = path.join(entry, CLI_FILENAME);
+      if (isValidExecutable(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/** vendor 目录的绝对路径。 */
+function dir() {
+  return VENDOR_DIR;
+}
+
+/**
+ * vgmstream-cli 是否可用（vendor 内置，或非 Windows 环境下系统 PATH 中存在）。
+ * 纯同步检查，不拉起进程；真正的可运行性由 decodeToWav / probe 的错误结果反映。
+ */
+function isAvailable() {
+  return resolveCliPath() !== null;
 }
 
 function tail(text, limit = MAX_ERROR_TEXT) {
@@ -98,8 +116,9 @@ function runCli(args, options = {}) {
       resolve(result);
     };
 
+    const cliBin = resolveCliPath() || CLI_PATH;
     try {
-      child = spawn(CLI_PATH, args, {
+      child = spawn(cliBin, args, {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

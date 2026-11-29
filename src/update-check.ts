@@ -180,16 +180,24 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export type Platform = 'windows' | 'android' | 'web';
+export type Platform = 'windows' | 'linux' | 'android' | 'web';
 
 /** 从附件里挑一个"这个平台该下哪个"。
  *  Windows:安装版 Setup > 便携版 Portable > 免安装 zip > 其它 exe;
+ *  Linux:AppImage > deb > linux tar.gz;
  *  Android:apk;
  *  web:不提供直接下载(网页版没有安装包,给发行版页面)。 */
 export function pickAsset(assets: ReleaseAsset[], platform: Platform): ReleaseAsset | null {
   const rank = (name: string): number => {
     const n = name.toLowerCase();
     if (platform === 'android') return n.endsWith('.apk') ? 10 : 0;
+    if (platform === 'linux') {
+      if (n.endsWith('.appimage')) return 40;
+      if (n.endsWith('.pkg.tar.zst')) return 35;
+      if (n.endsWith('.deb')) return 30;
+      if (n.includes('linux') && n.endsWith('.tar.gz')) return 20;
+      return 0;
+    }
     if (platform === 'windows') {
       if (n.includes('setup') && n.endsWith('.exe')) return 40;
       if (n.includes('portable') && n.endsWith('.exe')) return 30;
