@@ -62,3 +62,28 @@ animations/animation_4/images/*.mp4
 
 # AE video-layer footage inside animations/animation_6 (the loader drops those layers, can be GBs)
 animations/animation_6/images/*.mp4
+# ============================================================================
+# 本机专属模块:音频提取 / 图标提取(不进公开仓库,但打包必须带上)
+# ----------------------------------------------------------------------------
+# 这两个功能直接读游戏自带的 pak(解 Oodle、解 BC7/DXT5 图集、vgmstream 解码),
+# 源码只在本机存在,不随 GitHub / GitCode 上传。它们各自是一个完整的功能模块:
+#   src/features/audio/   前端页面(feature.ts + page.ts + page.css)
+#   src/features/icons/   同上
+#   electron/audio/       主进程:pak 读取、Oodle、vgmstream、密钥
+#   electron/icons/       主进程:uasset/sprite 解析、图集解码、PNG 编码
+# 因此**只在本地构建**(npm run dist)的程序里带这两个功能;公开克隆里没有,
+# 外壳会自动少一格导航入口(main.cjs 用 optionalRequire 优雅降级)。
+# 想让 CI 也打出带解包功能的安装包:在仓库 secrets 里提供 DFAE_LOCAL_FEATURES
+# (base64 的 tar.gz,包含上面四个目录),release.yml 的「注入本机专属模块」一步会解进去。
+/src/features/audio/
+/src/features/icons/
+/electron/audio/
+/electron/icons/
+# 这两个功能的回归脚本与夹具同样属于本机源码(它们描述了 pak/uasset 的解析细节)
+/tools/verify-icons.mjs
+/tools/check-icons-parser.mjs
+/tools/test-audio-decode.mjs
+/tools/test_audio_retry.cjs
+/tools/fixtures/icons/
+# 本机专属模块的架构笔记(与上面的源码一起留在本机)
+/docs/LOCAL_MODULES.md

@@ -1,0 +1,261 @@
+/* ============================================================================
+ * 桌面窗口边框样式(src/window-frame.css)
+ *
+ * 只管两件事:右上角三枚窗口控件的皮 + 顶栏的拖动区/让位宽度。
+ * 每条规则都挂在 html[data-window-frame='on'] 下(由 src/window-frame.ts 写入),
+ * 所以浏览器、手机、macOS 上这份样式完全不命中 —— 零副作用。
+ *
+ * 颜色一律取 src/style.css 的令牌(--surface-hover / --text / --danger ...):
+ * 本文件不写任何色值,深浅主题自动同步。
+ * ========================================================================== */
+
+/* ----------------------------------------------------------------------------
+ * 1. 尺寸与"顶栏要给窗口控件让出多少"
+ * ---------------------------------------------------------------------------
+ * 控件 46×32:宽度对齐 Windows 11 标题栏按钮的观感,高度取 --h-ctl(顶栏同一档,
+ * 三档控件高度之外不新增第四档)。<=980px 缩到 40×30 —— 那时顶栏已经接近折行,
+ * 18px 的差距足够让主题开关还在原位。
+ * `--wf-reserve` 是顶栏右侧的净让位(三枚控件 + 8px 呼吸)。它是本层唯一的数字来源:
+ * 改控件宽度只改 --wf-ctl-w,让位宽度自己跟着算。
+ * -------------------------------------------------------------------------- */
+html[data-window-frame='on'] {
+  --wf-ctl-w: 46px;
+  --wf-ctl-h: 32px;
+  --wf-reserve: calc(var(--wf-ctl-w) * 3 + var(--sp-2));
+}
+
+@media (max-width: 980px) {
+  html[data-window-frame='on'] {
+    --wf-ctl-w: 40px;
+    --wf-ctl-h: 30px;
+  }
+}
+
+/* 顶栏让位:只改 padding-right,其它几何(.topbar 的高度、gap、内部每一项的尺寸)
+ * 一律不动 —— 这是"加边框"唯一会推进布局的地方,不留它控件会盖住主题开关。 */
+html[data-window-frame='on'] .topbar {
+  padding-right: var(--wf-reserve);
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. 窗口控件条
+ * ---------------------------------------------------------------------------
+ * position:fixed 的独立浮层,贴右、与顶栏同一行高:不进 .topbar 的 flex 流,
+ * 所以顶栏里谁都不会因为它挪位。
+ * 垂直位置按 (顶栏高 - 控件高) / 2 居中:顶栏 52px(<=860px 是 48)与 32px 的控件
+ * 之间差 20px,贴顶会让按钮比同一行的主题开关高一截,看着像没对齐。
+ * z-index 20000:窗口按钮属于 chrome,必须压在浮层(9000)与启动加载层(9999)之上 ——
+ * 启动时卡住了也能直接关窗口,导出浮层打开时也能拖动/最小化。
+ * -------------------------------------------------------------------------- */
+html[data-window-frame='on'] .wf-bar {
+  position: fixed;
+  top: calc((var(--topbar-h) - var(--wf-ctl-h)) / 2);
+  right: 0;
+  z-index: 20000;
+  display: flex;
+  align-items: stretch;
+  height: var(--wf-ctl-h);
+  -webkit-app-region: no-drag;
+}
+
+html[data-window-frame='on'] .wf-btn {
+  display: grid;
+  place-items: center;
+  width: var(--wf-ctl-w);
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  /* 标题栏按钮的惯例是箭头光标(Windows 的 最小化/关闭 都不是手型) */
+  cursor: default;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+  -webkit-app-region: no-drag;
+}
+
+html[data-window-frame='on'] .wf-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+/* 按下反馈:底色再降一档(DESIGN_SPEC 要求 active 必须有可感知的变化;
+ * 这里不用 scale —— 贴边的按钮缩放会露出一条缝) */
+html[data-window-frame='on'] .wf-btn:active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+/* 焦点环与全站一致:2px --focus。offset 取 -2px 而不是 +2px:
+ * 这三枚按钮压在窗口最右边,向外的 2px 会被窗口边缘切掉一半;向内收才完整可见。 */
+html[data-window-frame='on'] .wf-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 关闭:悬停是这块唯一出现 --danger 的地方(表达"这个动作会结束应用"),
+ * 底用 --danger-subtle,图标用 --danger,对比度仍 >= 4.5:1 */
+html[data-window-frame='on'] .wf-btn-close:hover,
+html[data-window-frame='on'] .wf-btn-close:active {
+  background: var(--danger-subtle);
+  color: var(--danger);
+}
+
+/* 图标:10×10、1.1 描边、圆头。比顶栏的 .bi(14px 填充式)细一档 ——
+ * 窗口 chrome 不该比内容更抢眼。 */
+html[data-window-frame='on'] .wf-ico {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 最大化 / 还原两枚图标叠在同一格里,由状态决定显示哪一枚 */
+html[data-window-frame='on'] .wf-ico-restore { display: none; }
+html[data-window-frame='on'] .wf-bar[data-maximized='true'] .wf-ico-max { display: none; }
+html[data-window-frame='on'] .wf-bar[data-maximized='true'] .wf-ico-restore { display: block; }
+
+/* ----------------------------------------------------------------------------
+ * 3. 拖动区
+ * ---------------------------------------------------------------------------
+ * 无边框窗口没有系统标题栏,不给拖动区就搬不动窗口,所以整条顶栏都是 drag。
+ * 代价是拖动区里的元素收不到鼠标事件,因此凡是"要被点到"的东西都必须显式 no-drag:
+ *  - 顶栏里的原生控件与 Fluent 组件(骨架按钮在启动时被换成自定义元素,名字一起列);
+ *  - 制作声明:它是纯展示,但靠 title 提示解释自己,落进拖动区 tooltip 就没了。
+ * 手机底栏 / 侧栏 / 状态栏都不设拖动:它们不是标题栏,而且各有自己的滚动手势。
+ * -------------------------------------------------------------------------- */
+/* 启动加载层允许拖动:那几秒里窗口同样应该能挪,而它没有任何可点的东西 */
+html[data-window-frame='on'] #app-loading {
+  -webkit-app-region: drag;
+}
+
+/* 拖动层:铺满顶栏,但在窗口控件左边收住(right 让出 --wf-reserve)。
+ * 不使用 .topbar 自身当拖动区 —— 覆盖层的 no-drag 减法在个别 Windows 环境下不生效,
+ * 会让按钮变成 HTCAPTION(无 hover / 无 click)。把拖动区与按钮做成互不重叠的两块矩形,
+ * 这个坑从根上消失。 */
+html[data-window-frame='on'] .topbar { position: relative; }
+html[data-window-frame='on'] .wf-drag {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: var(--wf-reserve);
+  bottom: 0;
+  z-index: 0;
+  -webkit-app-region: drag;
+}
+/* 顶栏原有内容压在拖动层之上:交互控件照常收点击,空白处落回拖动层 */
+html[data-window-frame='on'] .topbar > *:not(.wf-drag):not(.wf-bar) {
+  position: relative;
+  z-index: 1;
+}
+/* 品牌区(标志 + 名称)是纯展示:整块都可以拖窗口,不必去找 12px 的缝 */
+html[data-window-frame='on'] .topbar .brand { -webkit-app-region: drag; }
+
+html[data-window-frame='on'] .topbar :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  label,
+  fluent-button,
+  fluent-switch,
+  fluent-checkbox,
+  fluent-select,
+  fluent-dropdown,
+  fluent-text-field,
+  [role='button'],
+  [tabindex]:not([tabindex='-1'])
+) {
+  -webkit-app-region: no-drag;
+}
+
+html[data-window-frame='on'] .topbar .craft-note {
+  -webkit-app-region: no-drag;
+}
+
+/* 顶边拉伸补偿:拖动区盖住了窗口最上面几像素,而 Windows 的顶部拉伸热区正好在那里
+ * (右/左/下边与四角不受影响,只有顶边会被拖动区吃掉)。这条 5px 高的透明带是 no-drag 的,
+ * 把顶边的原生热区还回来;它只盖住顶栏的 padding,不挡任何控件。
+ * z-index 压在浮层(9000)之下:浮层打开时不抢它的边缘。 */
+html[data-window-frame='on'] .wf-topstrip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 5px;
+  z-index: 60;
+  -webkit-app-region: no-drag;
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. 减少动效:窗口控件不做任何过渡(悬停/按下的颜色变化仍然瞬时可见)
+ * -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  html[data-window-frame='on'] .wf-btn {
+    transition: none;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. 窄窗口下的让位收尾(无边框专用)
+ * ---------------------------------------------------------------------------
+ * 142px 的窗口控件让位会把顶栏的"剩余宽度"压到 1024 这一档刚好不够:
+ * 动画选择器吸右的 margin-left:auto 失效,跟随其后的主题开关折到第二行最左边
+ * ——一个本该在右上角的控件跑到左下角,正是 DESIGN_SPEC 记过的"孤儿控件"。
+ * 这里把 style.css 在 <=900px 已经写过的两条规则提前到 <=1120px(只在无边框桌面生效):
+ * 动画选择器让出"吸右"、改吃剩余宽度,主题开关自己吸右。
+ * 不隐藏任何内容,不改变顶栏的控件集合 —— 只是让折行后的控件仍停在右边。
+ * -------------------------------------------------------------------------- */
+@media (max-width: 1120px) {
+  html[data-window-frame='on'] .anim-switch {
+    margin-left: 0;
+    flex: 1 1 auto;
+    max-width: none;
+  }
+  html[data-window-frame='on'] .theme-switch { margin-left: auto; }
+  /* 这一档再收两处,把"最小窗口 1024 时刚好差十几像素"补上:
+   * 窗口控件缩到 40×30(--h-ctl 下沿仍可见),三枚之间不留呼吸(它们属于窗口 chrome,
+   * 不像顶栏控件那样需要独立命中区);顶栏列间距 12 -> 8,四道缝正好省出 16px。
+   * 只影响无边框桌面的窄窗口,宽窗口维持 46×32 与 12px。 */
+  html[data-window-frame='on'] {
+    --wf-ctl-w: 40px;
+    --wf-ctl-h: 30px;
+    --wf-reserve: calc(var(--wf-ctl-w) * 3);
+  }
+  html[data-window-frame='on'] .topbar { gap: var(--sp-2); }
+}
+
+
+/* 窗口控件占位层的 no-drag 保险:与 .wf-bar 同一块矩形,只做区域声明 */
+html[data-window-frame='on'] .wf-slot {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 5;
+  width: var(--wf-reserve);
+  height: var(--topbar-h);
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
+
+/* ----------------------------------------------------------------------------
+ * 6. 系统覆盖层模式(Windows)
+ * ---------------------------------------------------------------------------
+ * 窗口按钮由 Windows 绘制,尺寸固定为 46×32 一组(不随页面断点缩),让位宽度必须
+ * 按系统按钮的真实宽度算。否则窄窗口下 40×30 的"自绘尺寸"会让出 120px,
+ * 系统按钮却是 138px,主题开关会被覆盖层压住。
+ * -------------------------------------------------------------------------- */
+html[data-window-native-controls='on'] {
+  --wf-ctl-w: 46px;
+  --wf-ctl-h: 32px;
+  --wf-reserve: calc(var(--wf-ctl-w) * 3 + var(--sp-2));
+}
+

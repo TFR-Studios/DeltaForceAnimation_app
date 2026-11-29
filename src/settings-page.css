@@ -1,0 +1,449 @@
+/* ============================================================================
+ * 设置页样式(src/settings-page.css)
+ * ---------------------------------------------------------------------------
+ * 只服务 #viewSettings 里的 .settings-page 子树,不写全局标签选择器。
+ *   · 颜色 / 圆角 / 间距 / 控件高度全部取 style.css 的语义令牌,深浅主题自动跟随;
+ *     文件里不出现任何裸色值(下拉箭头走令牌层的 --select-chevron);
+ *   · 控件高度只有三档:主操作不用这一页,常规 32(--h-ctl)、紧凑 26(--h-sm);
+ *     窄屏(<=720px)按触屏下限把命中区抬到 40,视觉尺寸与桌面保持同一套;
+ *   · 状态集齐全:default / hover / active / focus-visible / disabled;
+ *     分段控件的"选中位置"用一枚平移的指示器表达(与顶栏主题开关同一套语言);
+ *   · 行结构固定三列:标签 / 11.5px 说明 / 控件;窄屏折成一列,说明落在标签下方。
+ * ========================================================================== */
+
+.settings-page {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.settings-page *,
+.settings-page *::before,
+.settings-page *::after { box-sizing: border-box; }
+.settings-page [hidden] { display: none !important; }
+
+/* ---------- 卡片 ---------- */
+.settings-page .settings-card {
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-1) var(--sp-4) 0;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+}
+/* 区块内小标题:12.5px / 600(与侧栏内的小标题同一档) */
+.settings-page .settings-card-title {
+  margin: var(--sp-3) 0 var(--sp-1);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* ---------- 一行设置 ---------- */
+.settings-page .settings-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 148px) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-4);
+  min-height: 48px;
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+.settings-page .settings-card > .settings-row:last-child { border-bottom: none; }
+.settings-page .settings-label {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+/* 右侧说明:11.5px,只讲影响不讲实现术语;measure 收在 52ch 内,不铺满整行 */
+.settings-page .settings-desc {
+  max-width: 52ch;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.settings-page .settings-ctl {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+  justify-self: end;
+}
+.settings-page .settings-value {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.settings-page .settings-value-env { font-weight: 500; letter-spacing: 0; }
+/* 单位 / 读数提示:11.5px,等宽数字对齐 */
+.settings-page .settings-hint {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+/* 日志路径独占一整行(不塞进控件列):它是一串长路径,挤在右边会把说明列压到十几字宽,
+ * 每一行都折成两段。占满整行之后,超长部分用省略号截断就够了。 */
+.settings-page .settings-path {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 按钮(原生,自绘) ---------- */
+.settings-page .settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: var(--h-ctl);
+  padding: 0 var(--sp-3);
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.settings-page .settings-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line-accent);
+}
+.settings-page .settings-btn:active:not(:disabled) {
+  background: var(--surface-3);
+  transform: scale(0.985);
+}
+.settings-page .settings-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.settings-page .settings-btn:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+  transform: none;
+}
+/* 破坏性动作:二段确认前只是"危险描边",上膛后才是实心 --danger */
+.settings-page .settings-btn-danger {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong));
+}
+.settings-page .settings-btn-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-color: color-mix(in srgb, var(--danger) 70%, var(--line-strong));
+}
+.settings-page .settings-btn-danger.is-armed {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: transparent;
+}
+.settings-page .settings-btn-danger.is-armed:hover:not(:disabled) {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: transparent;
+}
+.settings-page .settings-btn-danger.is-armed:active:not(:disabled) { background: var(--danger); }
+
+/* ---------- 下拉(原生 select,自绘:去掉系统外观 + 令牌层箭头) ---------- */
+.settings-page .settings-select {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  height: var(--h-ctl);
+  min-width: 132px;
+  padding: 0 26px 0 var(--sp-3);
+  color: var(--text);
+  background-color: var(--surface-2);
+  background-image: var(--select-chevron);
+  background-position: right 9px center;
+  background-repeat: no-repeat;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease);
+}
+.settings-page .settings-select:hover:not(:disabled) {
+  background-color: var(--surface-hover);
+  border-color: var(--line-accent);
+}
+.settings-page .settings-select:active:not(:disabled) { border-color: var(--line-accent); }
+.settings-page .settings-select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.settings-page .settings-select:disabled {
+  color: var(--text-disabled);
+  background-color: var(--surface-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+
+/* ---------- 分段控件(胶囊外壳 + 会平移的指示器) ---------- */
+.settings-page .settings-seg {
+  position: relative;
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  flex: none;
+  padding: 2px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  isolation: isolate;
+}
+.settings-page .settings-seg-indicator {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  z-index: 0;
+  width: calc((100% - 4px) / var(--seg-count, 2));
+  background: var(--brand-subtle);
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+  transform: translateX(calc(var(--seg-index, 0) * 100%));
+  transition: transform 220ms var(--ease-out);
+}
+.settings-page .settings-seg-btn {
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  padding: 0 var(--sp-3);
+  color: var(--text-3);
+  background: transparent;
+  border: none;
+  border-radius: var(--r-pill);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: color var(--dur) var(--ease);
+}
+.settings-page .settings-seg-btn:hover:not(:disabled) { color: var(--text-2); }
+.settings-page .settings-seg-btn:active:not(:disabled) { color: var(--text); }
+.settings-page .settings-seg-btn.is-current { color: var(--text); }
+.settings-page .settings-seg-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.settings-page .settings-seg-btn:disabled {
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+.settings-page .settings-seg.is-disabled { border-color: var(--line); }
+
+/* ---------- 开关(轨道 36×18 / 滑块 14,命中区 32,窄屏 40) ---------- */
+.settings-page .settings-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  /* 透明内边距把命中区上下各外扩 7px(18 -> 32),负外边距抵消布局影响:
+   * 视觉尺寸不变(轨道仍 18px)、行高不变,只是更好点。
+   * 这里不写 height —— 写了 height:18 之后内边距会吃掉内容区,border-box 下轨道会溢出。 */
+  padding: 7px 0;
+  margin: -7px 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 真控件铺满整个命中区但完全透明:键盘、读屏、点击都走它 */
+.settings-page .settings-switch-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.settings-page .settings-switch-track {
+  position: relative;
+  display: block;
+  width: 36px;
+  height: 18px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  pointer-events: none;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+.settings-page .settings-switch-knob {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 14px;
+  height: 14px;
+  background: var(--text-3);
+  border-radius: var(--r-pill);
+  transition:
+    transform var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+.settings-page .settings-switch:hover .settings-switch-track { border-color: var(--line-accent); }
+.settings-page .settings-switch:hover .settings-switch-knob { background: var(--text-2); }
+.settings-page .settings-switch-input:checked ~ .settings-switch-track {
+  background: var(--brand);
+  border-color: transparent;
+}
+.settings-page .settings-switch-input:checked ~ .settings-switch-track .settings-switch-knob {
+  background: var(--on-brand);
+  transform: translateX(18px);
+}
+.settings-page .settings-switch:hover .settings-switch-input:checked ~ .settings-switch-track {
+  background: var(--brand-hover);
+}
+/* 按下反馈:开关没有位移,所以让滑块收一下(90ms 内回到原位靠过渡本身) */
+.settings-page .settings-switch-input:active:not(:disabled) ~ .settings-switch-track .settings-switch-knob {
+  transform: scale(0.86);
+}
+.settings-page .settings-switch-input:active:not(:disabled):checked ~ .settings-switch-track .settings-switch-knob {
+  transform: translateX(18px) scale(0.86);
+}
+.settings-page .settings-switch-input:focus-visible ~ .settings-switch-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.settings-page .settings-switch-input:disabled { cursor: not-allowed; }
+.settings-page .settings-switch.is-disabled { cursor: not-allowed; }
+.settings-page .settings-switch-input:disabled ~ .settings-switch-track {
+  background: var(--surface-3);
+  border-color: var(--line);
+}
+.settings-page .settings-switch-input:disabled ~ .settings-switch-track .settings-switch-knob {
+  background: var(--text-disabled);
+}
+
+/* ---------- 结果行 / 脚注 ---------- */
+.settings-page .settings-result {
+  min-height: 18px;
+  margin: var(--sp-2) 0 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.settings-page .settings-result[data-state='ok'] { color: var(--ok); }
+.settings-page .settings-result[data-state='error'] { color: var(--danger); }
+.settings-page .settings-result[data-state='warn'] { color: var(--warn); }
+.settings-page .settings-foot {
+  margin: var(--sp-2) 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+/* ============================================================================
+ * 窄屏(<=720px):三列折成一列,控件铺满整行,命中区抬到 40
+ * ========================================================================== */
+@media (max-width: 720px) {
+  .settings-page .page-scroll {
+    padding-left: var(--sp-4);
+    padding-right: var(--sp-4);
+  }
+  .settings-page .settings-card { padding: var(--sp-1) var(--sp-3) 0; }
+  .settings-page .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-1);
+    padding: var(--sp-3) 0;
+  }
+  .settings-page .settings-desc { max-width: none; }
+  .settings-page .settings-ctl {
+    justify-self: stretch;
+    justify-content: flex-start;
+    margin-top: var(--sp-1);
+  }
+  .settings-page .settings-value { text-align: left; }
+  .settings-page .settings-path { max-width: 100%; }
+  /* 触屏命中区 40:按钮与下拉直接 40 高;分段控件靠 34 高的按钮 + 2px 内边距 + 1px 描边凑到 40 */
+  .settings-page .settings-btn,
+  .settings-page .settings-select {
+    width: 100%;
+    height: 40px;
+    min-height: 40px;
+  }
+  .settings-page .settings-select { min-width: 0; }
+  .settings-page .settings-seg { width: 100%; }
+  .settings-page .settings-seg-btn {
+    height: 34px;
+    font-size: 12.5px;
+  }
+  .settings-page .settings-switch {
+    padding: 11px 0;
+    margin: -11px 0;
+  }
+}
+
+/* ============================================================================
+ * 减少动效:关掉过渡与按下缩放(功能不变,结论仍由颜色与位置表达)
+ * ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .settings-page .settings-btn,
+  .settings-page .settings-select,
+  .settings-page .settings-seg-indicator,
+  .settings-page .settings-seg-btn,
+  .settings-page .settings-switch-track,
+  .settings-page .settings-switch-knob { transition: none; }
+  .settings-page .settings-btn:active:not(:disabled) { transform: none; }
+  .settings-page .settings-switch-input:active:not(:disabled) ~ .settings-switch-track .settings-switch-knob {
+    transform: none;
+  }
+  .settings-page .settings-switch-input:checked ~ .settings-switch-track .settings-switch-knob {
+    transform: translateX(18px);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 线程数下拉:换成自绘下拉后,宽度与 32px 高度要补给 .df-select 壳
+ * ------------------------------------------------------------------------- */
+.settings-page .settings-ctl .df-select { width: 100%; min-width: 132px; }
+.settings-page .settings-ctl .df-select-btn {
+  width: 100%;
+  min-width: 132px;
+  height: var(--h-ctl);
+  font-size: 12.5px;
+}
+@media (max-width: 720px) {
+  .settings-page .settings-ctl .df-select { min-width: 0; }
+  .settings-page .settings-ctl .df-select-btn { height: 40px; min-width: 0; }
+}
+

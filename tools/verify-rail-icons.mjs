@@ -81,14 +81,14 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
   };
 });
 
-/* 桌面:展开态 —— 七格(2026-11 起多了「图片编辑器」)、统一笔画、图标与文字 10px、图标落在行中轴 */
+/* 桌面:展开态 —— 九格(2026-11 起多了「图片编辑器 / 图标提取 / 设置」)、统一笔画、图标与文字 10px */
 {
   const { page, errs } = await openPage({ bridge: true, viewport: { width: 1480, height: 940, deviceScaleFactor: 1 } });
   const items = await page.evaluate(() => [...document.querySelectorAll('.rail-item')]
     .filter((b) => b.getBoundingClientRect().width > 0)
     .map((b) => b.dataset.page));
-  check('桌面:导航是主页/动画编辑器/图片编辑器/音频/日志/下载列表/关于七格',
-    JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'audio', 'logs', 'downloads', 'about']), JSON.stringify(items));
+  check('桌面:导航是 主页/动画编辑器/图片编辑器/音频/图标提取/日志/下载列表/关于/设置 九格',
+    JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'about', 'settings']), JSON.stringify(items));
 
   if (await page.evaluate(() => document.documentElement.dataset.rail === 'collapsed')) {
     await page.click('#railToggle');
@@ -97,7 +97,7 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
 
   const icons = await page.evaluate(iconProbe);
   const railIcons = icons.filter((i) => i.owner !== 'toggle');
-  check('桌面:七枚导航图标 + 收起按钮各有一枚', railIcons.length === 7 && icons.some((i) => i.owner === 'toggle'), JSON.stringify(icons.map((i) => i.owner)));
+  check('桌面:九枚导航图标 + 收起按钮各有一枚', railIcons.length === 9 && icons.some((i) => i.owner === 'toggle'), JSON.stringify(icons.map((i) => i.owner)));
   const bad = railIcons.filter((i) => i.viewBox !== '0 0 24 24' || i.fill !== 'none' ||
     i.stroke !== i.color || parseFloat(i.strokeWidth) !== 2 || i.linecap !== 'round' || i.linejoin !== 'round');
   check('桌面:全部是 24 网格 / 描边 2 / 圆头圆角 / stroke 跟随当前色', bad.length === 0, JSON.stringify(bad));
@@ -142,13 +142,13 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
   const items = await page.evaluate(() => [...document.querySelectorAll('.rail-item')]
     .filter((b) => b.getBoundingClientRect().width > 0)
     .map((b) => b.dataset.page));
-  check('手机:底栏是主页/编辑器/日志/关于四格', JSON.stringify(items) === JSON.stringify(['home', 'editor', 'logs', 'about']), JSON.stringify(items));
+  check('手机:底栏是主页/编辑器/图片/日志/关于五格', JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'logs', 'about']), JSON.stringify(items));
 
   const icons = (await page.evaluate(iconProbe)).filter((i) => i.visible);
   const bad = icons.filter((i) => i.viewBox !== '0 0 24 24' || i.fill !== 'none' ||
     i.stroke !== i.color || parseFloat(i.strokeWidth) !== 2 || i.linecap !== 'round' || i.linejoin !== 'round');
   check('手机:底栏图标与桌面同一套(24 网格 / 描边 2 / 圆头圆角)', bad.length === 0, JSON.stringify(bad));
-  check('手机:底栏图标 19×19', icons.length === 4 && icons.every((i) => i.w === 19 && i.h === 19), JSON.stringify(icons.map((i) => [i.owner, i.w, i.h])));
+  check('手机:底栏图标 19×19', icons.length === 5 && icons.every((i) => i.w === 19 && i.h === 19), JSON.stringify(icons.map((i) => [i.owner, i.w, i.h])));
 
   const stack = await page.evaluate(() => [...document.querySelectorAll('.rail-item')].filter((b) => b.getBoundingClientRect().width > 0).map((it) => {
     const svg = it.querySelector('svg').getBoundingClientRect();

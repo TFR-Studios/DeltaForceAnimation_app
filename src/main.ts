@@ -55,11 +55,14 @@ import './style.css';
  * 它必须在下面的模块体之前跑完 —— 本文件顶层就给 #animTrigger 这类元素绑了事件,
  * 升级晚一步,监听就会绑在已经被换掉的旧节点上(点击静默失效)。
  * 颜色令牌仍然只在 style.css 里,这两个模块不定义任何色值。 */
-import './ui-upgrade';
+import { upgradeSelects } from './ui-upgrade';
 import { initThemeAndSwitch } from './ui-theme';
 /* 移动端外壳与触屏手势。非触屏设备上它什么都没做(见 src/mobile.ts 的判定),
  * 所以桌面端的行为与样式与本模块无关。 */
 import { initMobileUI } from './mobile';
+/* 桌面窗口边框:无边框窗口下的三枚窗口控件与顶栏拖动区。只在 Electron 桌面端生效,
+ * 浏览器 / 手机 / 没有 window.dfaeWindow 的环境零副作用(见 src/window-frame.ts)。 */
+import { initWindowFrame } from './window-frame';
 /* 开始页(应用的第一屏):版本 / 检查更新 / 打开编辑器 / 保存目录 / 十套动画联系表。
  * 它只拿回调,不反向 import 本文件 —— 与 mobile.ts 同一条约定(互相 import 会成环)。 */
 import { initAppShell } from './start-screen';
@@ -69,11 +72,15 @@ import { initLogs, logs } from './logs';
 /* 开发者日志:原始 console / 网络 / 业务事件流。只在日志页的「开发者日志」里展示,
  * 与用户日志的写盘通道完全分开(见 src/devlog.ts)。 */
 import { devEvent } from './devlog';
+/* 用户设置:设置页与导出流程共用一份偏好(导出默认格式/分辨率、并行导出线程数)。
+ * 存储不可用时全部退回默认值,不影响导出。 */
+import { loadSettings, onSettingsChange } from './prefs';
+/* 并行导出的并发度决策(纯函数):核数 + 内存 → 流水线路数。设置页只展示,导出时才真正使用。 */
+import { resolveExportConcurrency, describeConcurrency } from './export-threads';
 
-/* 音频提取页:从本地游戏 pak 里直接抽 Wwise 音频。页面内容由模块自渲染,
- * 数据能力来自 preload 暴露的 window.dfaeAudio(见 electron/audio/)。 */
-import { initAudioPage } from './audio-page';
-import './audio-page.css';
+/* 应用外壳的导航轨:核心导航 + 功能注册表(src/features/)拼出来。
+ * 这里只负责"先把导航建好",页面本身仍然按需懒加载(见 src/start-screen.ts)。 */
+import { initAppNav } from './features/nav';
 
 
 /* 音效资源:独立小文件(?url 打包为静态资源),不进入大体积动画数据 chunk */
@@ -110,13 +117,6 @@ const FONT_CURVE_WOFF2_URL = new URL('../animations/animation_1/fonts/ProjectDTy
  * 必须尽早初始化:启动过程中的 console 输出、字体注册、数据加载失败都发生在下面这些代码之前,
  * 晚了就只记录到"后半程"。日志页本身的 DOM 在 index.html 末尾已解析完成,这里可以安全绑定。 */
 initLogs();
-
-/* 音频提取页只渲染一次(内部自己管状态)。宿主是 index.html 里的 #audioMount;
- * 网页 / 手机端没有 window.dfaeAudio,模块会显示"仅桌面客户端可用"的空状态。 */
-{
-  const audioHost = document.getElementById('audioMount');
-  if (audioHost) initAudioPage(audioHost);
-}
 
 
 /* ---------- 启动加载界面 ----------
@@ -3076,6 +3076,22 @@ chkTransparent.addEventListener('change', () => {
 });
 selFormat.addEventListener('change', syncExportFormatUI);
 syncExportFormatUI();
+
+/* 设置页里的「默认导出格式 / 分辨率」:启动时套到这两枚控件上,设置变更时实时跟随。
+ * 用户在播放条上当场改的控件值仍然优先 —— 这里只在值真的不同的时候写,
+ * 否则每次设置页保存都会把用户的临时选择顶掉。 */
+function applyExportPrefsFromSettings(): void {
+  const s = loadSettings();
+  if (selFormat.value !== s.exportFormat) selFormat.value = s.exportFormat;
+  if (selRes.value !== s.exportRes) selRes.value = s.exportRes;
+  syncExportFormatUI();
+}
+applyExportPrefsFromSettings();
+onSettingsChange((s) => {
+  selFormat.value = s.exportFormat;
+  selRes.value = s.exportRes;
+  syncExportFormatUI();
+});
 
 /* ---------- 帧指示 ---------- */
 /* 帧指示缓存:上一次写进 DOM 的整数帧号。
@@ -6377,7 +6393,7 @@ function renderPopupLists() {
         '<textarea class="t-input pt-input" rows="' + rows + '" data-ind="' + t.ind + '" spellcheck="false"></textarea>' +
         '<div class="t-row">' +
         colorHtml +
-        '<label class="t-color-label">对齐 <select class="t-align" data-ind="' + t.ind + '" title="文字对齐方式(默认居中 j=2)">' +
+        '<label class="t-color-label">对齐 <select class="t-align" data-df-select data-ind="' + t.ind + '" title="文字对齐方式(默认居中 j=2)">' +
         '<option value="0"' + (j === 0 ? ' selected' : '') + '>左</option>' +
         '<option value="2"' + (j === 2 ? ' selected' : '') + '>居中</option>' +
         '<option value="1"' + (j === 1 ? ' selected' : '') + '>右</option>' +
@@ -6398,6 +6414,9 @@ function renderPopupLists() {
   popupTextList.querySelectorAll<HTMLSelectElement>('.t-align').forEach((al) => {
     al.addEventListener('change', () => onPopupAlignChanged(Number(al.dataset.ind), Number(al.value)));
   });
+  /* 弹窗文字的对齐下拉是运行期生成的:显式升级成自绘下拉(与侧栏其它控件同一套观感)。
+   * 原生 select 仍在 DOM 里当数据源,上面绑的 change 监听照常触发。 */
+  upgradeSelects(popupTextList);
   popupTextList.querySelectorAll<HTMLButtonElement>('.pt-reset').forEach((btn) => {
     btn.addEventListener('click', () => onPopupTextReset(Number(btn.dataset.ind)));
   });
@@ -8068,6 +8087,7 @@ function renderSideNav(): void {
     .join('');
   sideNavSelect.value = '0';
   syncSideNavOnScroll();
+  updateSideNavSteps();
 }
 
 /* 滚动跟随。用 IntersectionObserver 当触发源(规范:不监听 scroll),但**当前区块由矩形算**,
@@ -8091,29 +8111,59 @@ function syncSideNavOnScroll(): void {
     const maxScroll = sidePanelEl.scrollHeight - sidePanelEl.clientHeight;
     if (maxScroll > 0 && sidePanelEl.scrollTop >= maxScroll - 2) current = sideNavTargets.length - 1;
     const next = String(current);
-    if (sideNavSelect.value !== next) sideNavSelect.value = next;
+    if (sideNavSelect.value !== next) { sideNavSelect.value = next; updateSideNavSteps(); }
   };
   sideNavSpy = new IntersectionObserver(update, { root: sidePanelEl, rootMargin: '0px 0px -86% 0px', threshold: 0 });
   for (const h of sideNavTargets) sideNavSpy.observe(h);
   update();
 }
 
+/* 跳转条两侧的步进按钮(上一节 / 下一节)。与下拉共用同一条跳转逻辑:
+ * 下拉负责"任意一节一步到",按钮负责"相邻一节少一步"。
+ * 首尾两端禁用,不隐藏 —— 按钮位置保持稳定,用户不会因为"少了一枚"而重新找。 */
+const sideNavPrev = document.getElementById('sideNavPrev') as HTMLButtonElement | null;
+const sideNavNext = document.getElementById('sideNavNext') as HTMLButtonElement | null;
+
+function updateSideNavSteps(): void {
+  const i = Number(sideNavSelect?.value) || 0;
+  const last = Math.max(0, sideNavTargets.length - 1);
+  /* 现查而不是引用上面的 const:renderSideNav 可能在模块体还没执行到那两行时
+   * 就被 onAnimReady 调到(首屏数据极快时),引用 const 会踩 TDZ。 */
+  const prev = document.getElementById('sideNavPrev') as HTMLButtonElement | null;
+  const next = document.getElementById('sideNavNext') as HTMLButtonElement | null;
+  if (prev) prev.disabled = i <= 0;
+  if (next) next.disabled = i >= last;
+}
+
+function jumpToSection(index: number): void {
+  const target = sideNavTargets[index];
+  if (!target || !sidePanelEl) return;
+  /* 目标位置 = 标题相对面板顶部的偏移,再减掉吸顶条自己的高度 —— 不减就会被它盖住 */
+  /* 落点要让开"顶部重置行 + 跳转条"两层,否则跳过去标题正好藏在吸顶行后面 */
+  const navH = sideNav && !sideNav.hidden ? sideNav.getBoundingClientRect().height : 0;
+  const delta = target.getBoundingClientRect().top - sidePanelEl.getBoundingClientRect().top - sideHeadHeight() - navH;
+  /* 瞬间移动而不是平滑滚动:跨度可能到 5000px,平滑滚要等一秒多,而这一行的价值是"立刻到"。
+   * 落点由下面 700ms 的底色反馈交代(减少动效时它自然不播)。 */
+  sidePanelEl.scrollTop += delta - 1;
+  if (sideNavSelect) sideNavSelect.value = String(index);
+  updateSideNavSteps();
+  target.classList.remove('is-nav-target');
+  void target.offsetWidth;
+  target.classList.add('is-nav-target');
+  window.clearTimeout(sideNavFlashTimer);
+  sideNavFlashTimer = window.setTimeout(() => target.classList.remove('is-nav-target'), 720);
+}
+
 if (sideNavSelect) {
-  sideNavSelect.addEventListener('change', () => {
-    const target = sideNavTargets[Number(sideNavSelect.value)];
-    if (!target || !sidePanelEl) return;
-    /* 目标位置 = 标题相对面板顶部的偏移,再减掉吸顶条自己的高度 —— 不减就会被它盖住 */
-    /* 落点要让开"顶部重置行 + 跳转条"两层,否则跳过去标题正好藏在吸顶行后面 */
-    const navH = sideNav && !sideNav.hidden ? sideNav.getBoundingClientRect().height : 0;
-    const delta = target.getBoundingClientRect().top - sidePanelEl.getBoundingClientRect().top - sideHeadHeight() - navH;
-    /* 瞬间移动而不是平滑滚动:跨度可能到 5000px,平滑滚要等一秒多,而这一行的价值是"立刻到"。
-     * 落点由下面 700ms 的底色反馈交代(减少动效时它自然不播)。 */
-    sidePanelEl.scrollTop += delta - 1;
-    target.classList.remove('is-nav-target');
-    void target.offsetWidth;
-    target.classList.add('is-nav-target');
-    window.clearTimeout(sideNavFlashTimer);
-    sideNavFlashTimer = window.setTimeout(() => target.classList.remove('is-nav-target'), 720);
+  sideNavSelect.addEventListener('change', () => jumpToSection(Number(sideNavSelect.value)));
+}
+if (sideNavPrev) {
+  sideNavPrev.addEventListener('click', () => jumpToSection(Math.max(0, (Number(sideNavSelect.value) || 0) - 1)));
+}
+if (sideNavNext) {
+  sideNavNext.addEventListener('click', () => {
+    const last = Math.max(0, sideNavTargets.length - 1);
+    jumpToSection(Math.min(last, (Number(sideNavSelect.value) || 0) + 1));
   });
 }
 
@@ -9871,6 +9921,46 @@ function fmtSize(bytes: number): string {
   return bytes + ' B';
 }
 
+/* 导出体积预估:导出浮层里「这个文件」那一行显示的量级。
+ *
+ * 旧实现只有一条公式 —— 宽 × 高 × 4 × 帧数(无压缩 BGRA)—— 却无条件写进所有格式的元信息:
+ * 选 MP4 时那一行会显示「3.2 GB(估)」,而真正落盘往往只有几十 MB。用户看到的是
+ * "软件估错了文件大小",本质是「拿无压缩 AVI 的公式算了 MP4」。
+ *
+ * 现在按真实编码方式分开算:
+ *   · 透明 AVI:无压缩 BGRA + 48kHz 立体声 PCM + 每帧块头 —— 接近精确;
+ *   · MP4 / AVI(H.264 或 VP9):目标码率 × 时长 + 音轨码率 × 时长 + 4% 封装开销;
+ *   · 没有编码方案(MJPEG 回退 / 兼容录制):体积由实时码率与机器性能决定,不猜,
+ *     返回 null,调用方显示「体积取决于实时编码」。
+ */
+const AUDIO_BITRATE_GUESS = 192000;
+const PCM_BYTES_PER_SEC = 48000 * 2 * 2; // 48kHz · 立体声 · 16bit
+function estimateExportBytes(o: {
+  format: 'mp4' | 'avi';
+  transparent: boolean;
+  plan: H264Plan | null;
+  width: number;
+  height: number;
+  frames: number;
+  fps: number;
+  hasAudio: boolean;
+}): { bytes: number; basis: string } | null {
+  const sec = o.frames / Math.max(1, o.fps);
+  if (o.format === 'avi' && o.transparent) {
+    const video = o.width * o.height * 4 * o.frames;
+    const audio = o.hasAudio ? PCM_BYTES_PER_SEC * sec : 0;
+    return { bytes: video + audio + o.frames * 8 + 4096, basis: '无压缩 BGRA' };
+  }
+  if (!o.plan) return null;
+  const video = (o.plan.bitrate / 8) * sec;
+  const audio = o.hasAudio ? (AUDIO_BITRATE_GUESS / 8) * sec : 0;
+  const family = o.plan.family === 'vp9' ? 'VP9' : 'H.264';
+  return {
+    bytes: (video + audio) * 1.04 + 256 * 1024,
+    basis: family + ' ' + (o.plan.bitrate / 1e6).toFixed(1) + ' Mbps',
+  };
+}
+
 /* ==================== 导出「永不卡死」护栏 ====================
  *
  * 手机上导出最容易踩到的不是「报错」而是「没有回调」:硬件编码器的 isConfigSupported /
@@ -9939,6 +10029,11 @@ function showExportFileRow(name: string, format: string, meta: string) {
   exportFileName.title = name;
   exportFileMeta.textContent = meta;
   exportFilePct.textContent = '0%';
+}
+/** 更新"这个文件"行的元信息(规格 / 体积预估)。编码方案定下来后由导出流程回填。 */
+function setExportFileMeta(meta: string) {
+  if (exportFile.hidden) return;
+  exportFileMeta.textContent = meta;
 }
 /** 把编码进度同步到"这个文件"行的尾部(下载进度的一部分)。 */
 function setExportFilePct(p: number) {
@@ -11014,6 +11109,9 @@ async function runWebCodecsExport(
   onProgress: (p: number, detail?: string) => void,
   encodeFrame: (enc: any, i: number) => Promise<void>,
   audio: { numCh: number; frames: number; config: AudioConfig; sample: (planar: Float32Array, off: number, n: number) => void } | null,
+  /* 已编码视频字节数回调:导出浮层用它按"已编码帧"推算最终体积(而不是拿目标码率瞎猜)。
+   * 可选 —— AVI / 录制路径不传。 */
+  onVideoBytes?: (bytes: number) => void,
 ): Promise<void> {
   const { codec, width: w, height: h, fps: fr, bitrate } = plan;
   /* 视频 / 音频的错误分开记:两条轨的降级方式完全不同(视频降档或改录制、音频换 Opus),
@@ -11021,7 +11119,14 @@ async function runWebCodecsExport(
   let videoFail: any = null;
   let audioFail: any = null;
   const videoEncoder = new WebVideoEncoder({
-    output: (chunk: any, meta: any) => muxer.addVideoChunk(chunk, meta),
+    output: (chunk: any, meta: any) => {
+      /* 先记账再交给 muxer:muxer 的缓冲在 finalize 之前拿不到,想给用户看"实时体积"
+       * 只能在这一层累加编码器吐出的 chunk 字节数。 */
+      if (onVideoBytes) {
+        try { onVideoBytes(Number(chunk.byteLength) || 0); } catch { /* 记账失败不影响封装 */ }
+      }
+      muxer.addVideoChunk(chunk, meta);
+    },
     error: (e: any) => { if (!videoFail) videoFail = e; },
   });
   let audioEncoder: any = null;
@@ -11454,7 +11559,11 @@ function anchorDownload(blob: Blob, filename: string) {
  * 两条路都逐帧离线编码,不需要 MediaRecorder 的真实时间录制。只有 AAC / Opus 都不可用时
  * 才抛 AudioCodecUnavailableError 交给兼容录制,或在明确接受无声时导出无声 MP4。
  * animFrameOf 负责把输出帧序号 i 映射到动画帧号。 */
-async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame: (n: number) => void | Promise<void>, totalFrames: number, fr: number, onProgress: (p: number, detail?: string) => void, plan: H264Plan, animFrameOf: (i: number) => number = (i) => data.ip + i, opts: { allowSilentAudio?: boolean } = {}) {
+/* 导出合成目标:并行流水线下每一路各自持有一块画布,renderFrame 必须能画进指定目标
+ * (单路时传 undefined,仍画进共享的合成画布,行为与以前完全一致)。 */
+type ExportRenderTarget = { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D };
+
+async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame: (n: number, target?: ExportRenderTarget) => void | Promise<void>, totalFrames: number, fr: number, onProgress: (p: number, detail?: string) => void, plan: H264Plan, animFrameOf: (i: number) => number = (i) => data.ip + i, opts: { allowSilentAudio?: boolean; lanes?: number } = {}) {
   if (!WebVideoEncoder || !WebVideoFrame) throw new Error('当前浏览器不支持 WebCodecs 视频编码(请用 Chrome/Edge)');
   const w = plan.width, h = plan.height;
   /* 先回报一次阶段:音轨解码 + 重采样在手机上可能要几秒(还要探测 AAC),
@@ -11554,24 +11663,133 @@ async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame:
         }
       : null;
 
-    try {
-      await runWebCodecsExport(muxer, plan, totalFrames, onProgress, async (enc, i) => {
+    /* 并行流水线(渲染 / 位图 / 编码分在三条线程上):
+     * 只有「不缩放 + Canvas 渲染器」才启用 —— 缩放要一块共享的 encCanvas,
+     * SVG 逐帧光栅化会在异步解码期间继续改写同一棵 DOM,两者都不能安全地跨帧并行。
+     * 每一路各持一块合成画布,渲染完一帧立刻 createImageBitmap(浏览器在**自己的线程**上
+     * 拷贝像素),主线程马上回去渲染下一帧;编码器按顺序消费位图。
+     * 于是主线程不再为每帧的像素拷贝与 VideoFrame 构造停下来等。
+     * 并行度来自设置页(prefs + export-threads 按核数/内存自动选),上限 4,
+     * 4K 级帧再压到 2 路,避免同时在飞的内存翻倍。 */
+    let pipeLanes = Math.max(1, Math.min(4, Math.floor(opts.lanes || 1)));
+    if (needScale) pipeLanes = 1;
+    if (canvas.width * canvas.height > 4000000) pipeLanes = Math.min(pipeLanes, 2);
+    const pipeBuffers = pipeLanes > 1
+      ? Array.from({ length: pipeLanes }, () => {
+          const c = document.createElement('canvas');
+          c.width = canvas.width;
+          c.height = canvas.height;
+          const ctx = c.getContext('2d');
+          if (!ctx) throw new Error('无法创建并行渲染画布');
+          return { canvas: c, ctx };
+        })
+      : null;
+    let pipeBroken = false;
+    const pendingFrames = new Map<number, Promise<ImageBitmap | null>>();
+    const startFrame = (i: number): Promise<ImageBitmap | null> => {
+      const hit = pendingFrames.get(i);
+      if (hit) return hit;
+      const buf = pipeBuffers![i % pipeBuffers!.length];
+      const p = (async () => {
         const animFrame = animFrameOf(i);
         await ensureSeqDecoded(Math.round(animFrame));
-        await renderFrame(animFrame);
-        if (encCtx) encCtx.drawImage(canvas, 0, 0, w, h);
+        await renderFrame(animFrame, buf);
+        try {
+          return await createImageBitmap(buf.canvas);
+        } catch {
+          /* 老内核 / 内存不足时位图化会失败:这一帧退回逐帧直出,整段导出不判死。 */
+          return null;
+        }
+      })();
+      /* 消费点在后面 await;这里先挂一个空 catch,避免中间帧失败时冒出 unhandledrejection
+       * (真正的错误仍在消费点原样抛出)。 */
+      p.catch(() => { /* 见上 */ });
+      pendingFrames.set(i, p);
+      return p;
+    };
+    if (pipeBuffers) {
+      renderLogAppend('PIPE', '并行导出 · ' + pipeLanes + ' 路(渲染 / 位图 / 编码流水线)'
+        + (pipeLanes < (Math.floor(opts.lanes || 1)) ? ' · 4K 帧已压到 ' + pipeLanes + ' 路' : ''), 'dim');
+    }
+    /* 实时体积:编码器每吐出一个 chunk 就累加字节数,进度回调里按"已编码帧"推算最终大小。
+     * 目标码率只是上限参考 —— 画面大部分是静止的动画,实际码率往往只有目标的几分之一,
+     * 拿目标码率写"预计 15 MB"而实际落盘 0.9 MB,正是用户说的"渲染窗口错误预估文件大小"。 */
+    let encodedVideoBytes = 0;
+    let sizePaintedAt = 0;
+    const specText = w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧';
+    const progressWithLiveSize = (p: number, detail?: string): void => {
+      const now = performance.now();
+      if (p >= 4 && now - sizePaintedAt >= 500) {
+        sizePaintedAt = now;
+        const done = Math.max(1, Math.round((totalFrames * p) / 100));
+        if (encodedVideoBytes > 0 && done >= 8) {
+          const audioBytes = hasAudio && audioConfig ? (audioConfig.bitrate / 8) * videoSec : 0;
+          const projected = (encodedVideoBytes / done) * totalFrames * 1.02 + audioBytes;
+          setExportFileMeta(specText + ' · 编码中 · 约 ' + fmtSize(projected));
+        }
+      }
+      onProgress(p, detail);
+    };
+
+    try {
+      await runWebCodecsExport(muxer, plan, totalFrames, progressWithLiveSize, async (enc, i) => {
+        let bmp: ImageBitmap | null = null;
+        if (pipeBuffers && !pipeBroken) {
+          /* 先把后面几路的渲染开起来:renderFrame 是同步重活,这一次调用会立刻画完;
+           * 位图化与编码则在别的线程上继续,主线程回到下一帧。 */
+          for (let k = 1; k < pipeLanes; k++) {
+            const j = i + k;
+            if (j < totalFrames && !exportCancelRequested) startFrame(j);
+          }
+          try {
+            bmp = await startFrame(i);
+          } finally {
+            pendingFrames.delete(i);
+          }
+          if (exportCancelRequested) {
+            if (bmp) bmp.close();
+            throw new ExportCancelledError('导出已取消');
+          }
+          if (!bmp) {
+            pipeBroken = true;
+            renderLogAppend('PIPE', '位图化不可用 · 本段改回逐帧直出', 'warn');
+          }
+        }
+        if (!bmp) {
+          /* 单路 / 位图化失败 / 需要缩放:与旧路径完全相同(共享合成画布 → 必要时缩到编码尺寸) */
+          const animFrame = animFrameOf(i);
+          await ensureSeqDecoded(Math.round(animFrame));
+          await renderFrame(animFrame);
+          if (encCtx) encCtx.drawImage(canvas, 0, 0, w, h);
+        }
         // VideoFrame 的 timestamp / duration 单位是【微秒】:第 i 帧时间戳 = i/fr 秒。
         // 关键帧每 60 帧(约 1 秒)一个 —— 太稀会让播放与剪辑 seek 变慢,太密则白白增大文件。
-        const frame = new WebVideoFrame(encCanvas, { timestamp: Math.round((i * 1e6) / fr), duration: Math.round(1e6 / fr) });
+        const timestamp = Math.round((i * 1e6) / fr);
+        const duration = Math.round(1e6 / fr);
+        const frame = bmp
+          ? new WebVideoFrame(bmp, { timestamp, duration })
+          : new WebVideoFrame(encCanvas, { timestamp, duration });
         /* encode 抛错时也必须 close:没关掉的 VideoFrame 会被 GC 时才回收,
          * 控制台会留一条「garbage collected without being closed」,严重时还会把编码器拖停。 */
         try {
           enc.encode(frame, { keyFrame: i % 60 === 0 });
         } finally {
           frame.close();
+          if (bmp) bmp.close();
         }
-      }, audio);
+      }, audio, (n) => { encodedVideoBytes += n; });
+      /* 正常情况下排队已经清空;pipeBroken 之后仍可能有几帧位图没人消费 ——
+       * 这里统一关掉,别把几十 MB 的位图留给 GC。 */
+      for (const p of pendingFrames.values()) {
+        void p.then((b) => { if (b) b.close(); }).catch(() => { /* 已失败 */ });
+      }
+      pendingFrames.clear();
     } catch (e) {
+      /* 中止 / 出声失败时,把还排队的位图关掉;下一轮重试会从头开始,不能留着上一轮的帧。 */
+      for (const p of pendingFrames.values()) {
+        void p.then((b) => { if (b) b.close(); }).catch(() => { /* 已失败 */ });
+      }
+      pendingFrames.clear();
       /* 探测说支持、configure 却拒绝(手机上见过):先换 Opus 再来一次;
        * 已经试过 Opus 或明确接受无声时,退回无声 MP4,而不是整段失败。 */
       if (e instanceof AudioCodecUnavailableError) {
@@ -13650,8 +13868,16 @@ async function exportVideo() {
   const rasterDeskWarn = useRaster && !IS_MOBILE
     ? rasterWhy + ':本次导出会逐帧光栅化(画面才和预览一致),比平时慢一些。'
     : undefined;
+  /* 无压缩透明 AVI 的"预计文件"= 视频帧 + 48kHz PCM 音轨 + 封装开销(dibBytes 只是内存口径,
+   * 不含音轨)。两者不能混用:一个是内存护栏,一个是给用户看的落盘体积。 */
+  const transparentEstimate = estimateExportBytes({
+    format: 'avi', transparent: true, plan: null,
+    width: w, height: h, frames: totalFrames, fps: fr,
+    hasAudio: !!findAudioAsset(),
+  });
   const warn = wantTransparent
-    ? '透明 AVI 为无压缩编码,预计文件约 ' + fmtSize(dibBytes) + ';已采用预乘 alpha(premultiplied),与 PotPlayer/Windows 渲染语义一致,半透明组件可正常显示。导出期间请勿关闭页面。'
+    ? '透明 AVI 为无压缩编码,预计文件约 ' + fmtSize(transparentEstimate ? transparentEstimate.bytes : dibBytes)
+      + ';已采用预乘 alpha(premultiplied),与 PotPlayer/Windows 渲染语义一致,半透明组件可正常显示。导出期间请勿关闭页面。'
       + (useRaster ? ' 本段需逐帧光栅化(画面才和预览一致),导出时间会比平时长一些。' : '')
     : (rasterMobileWarn ?? rasterDeskWarn);
   /* 导出开始是日志页里最该有的一条:远程排障时先确认"当时用的什么规格、多少帧、是否含弹窗"。
@@ -13665,10 +13891,11 @@ async function exportVideo() {
   showExportOverlay({ formatLabel, warn });
   /* 立刻把"这次要下载的文件"显示出来(名字在导出开始时就已经定好,见 buildExportFilename):
    * 用户点完导出马上能看到下载项与进度,不用等编码结束才出现结果。 */
+  /* 一开始只写规格,体积等编码方案定下来再回填 —— 这里不能拿无压缩 AVI 的公式算 MP4。 */
   showExportFileRow(
     pendingExportFilename || ('导出视频.' + (format === 'avi' ? 'avi' : 'mp4')),
     format === 'avi' ? 'AVI' : 'MP4',
-    w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧 · ' + fmtSize(dibBytes) + '(估)',
+    w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧 · 正在计算体积…',
   );
 
   /* 手机上的无压缩透明 AVI:全部帧都要先在内存里排好(宽×高×4 字节 × 帧数),
@@ -13677,7 +13904,7 @@ async function exportVideo() {
    * ⚠ 直接 throw 是错的:这句在下面的 try 之外,抛出会让 exporting 永远为 true、导出按钮永久禁用,
    *   之后再点导出会直接 return(看起来就是"点了没反应")。所以走与失败一致的收尾路径。 */
   if (wantTransparent && IS_MOBILE && dibBytes > 8e8) {
-    const msg = '手机上无法导出无压缩透明 AVI:预计文件 ' + fmtSize(dibBytes) + ',浏览器内存放不下。'
+    const msg = '手机上无法导出无压缩透明 AVI:预计文件 ' + fmtSize(transparentEstimate ? transparentEstimate.bytes : dibBytes) + ',浏览器内存放不下。'
       + '请改用 MP4 / AVI(取消勾选「透明背景」),或在电脑上导出透明版本。';
     console.error('[导出错误]', msg);
     finishExportOverlay('error', '导出失败', msg);
@@ -13719,6 +13946,34 @@ async function exportVideo() {
     // 把实际编码规格写进浮层标题:用户随时看得到「这段视频到底按什么规格在导」
     exportFormatTag.textContent = formatLabel
       + (lowRes ? ' → ' + plan.width + '×' + plan.height + '@' + plan.fps : '');
+  }
+  /* 体积预估:按真实编码方式算,并写回"这个文件"那一行(旧版本在这里一律用
+   * 无压缩 AVI 的 dib 体积,MP4 会显示成几个 GB)。录制 / MJPEG 没有目标码率,
+   * 如实说"体积取决于实时编码",而不是给一个看起来精确的错数字。 */
+  {
+    const est = estimateExportBytes({
+      format: format as 'mp4' | 'avi',
+      transparent: wantTransparent,
+      plan,
+      width: plan ? plan.width : w,
+      height: plan ? plan.height : h,
+      frames: plan ? framesOfPlan(plan) : totalFrames,
+      fps: plan ? plan.fps : fr,
+      hasAudio: !!findAudioAsset(),
+    });
+    const spec = (plan ? plan.width + '×' + plan.height + '@' + plan.fps : w + '×' + h + ' · ' + fr + 'fps')
+      + ' · ' + (plan ? framesOfPlan(plan) : totalFrames) + ' 帧';
+    /* 落盘体积的提示分两种口径:透明 AVI 可以精确算(无压缩);
+     * MP4 / AVI(H.264)按目标码率算只是上限,静止画面会差一个数量级 ——
+     * 所以 MP4 先不报数字,等编码几帧后按真实字节数实时推算(见 exportVideoMp4)。 */
+    const sizeNote = format === 'avi'
+      ? (est ? ' · 约 ' + fmtSize(est.bytes) + (wantTransparent ? '' : '(按目标码率上限)') : ' · 体积取决于实时编码')
+      : ' · 体积按已编码帧实时估算';
+    setExportFileMeta(spec + sizeNote);
+    if (est) {
+      renderLogAppend('SIZE', '预估体积 约 ' + fmtSize(est.bytes) + ' · ' + est.basis
+        + (est.basis === '无压缩 BGRA' ? ' · 未压缩,体积随时长线性增长' : ''), 'dim');
+    }
   }
   updateExportProgress(0, '正在准备导出渲染器…', '');
   /* 编码方案此刻已定:把真正要跑的规格写进渲染器日志(画布 / SVG 光栅化、尺寸、fps、总帧数)。
@@ -13905,10 +14160,10 @@ async function exportVideo() {
     checkCanvas.width = 240; checkCanvas.height = 135;
     const checkCtx = checkCanvas.getContext('2d', { willReadFrequently: true });
     let prevSig = -1, dupFrames = 0, firstDup = -1, checkedFrames = 0;
-    const frameSignature = (): number => {
+    const frameSignature = (src: HTMLCanvasElement): number => {
       if (!wantSelfCheck || !checkCtx) return -1;
       checkCtx.clearRect(0, 0, 240, 135);
-      checkCtx.drawImage(outCanvas, 0, 0, 240, 135);
+      checkCtx.drawImage(src, 0, 0, 240, 135);
       const d = checkCtx.getImageData(0, 0, 240, 135).data;
       let h = 2166136261 >>> 0;
       for (let k = 0; k < d.length; k++) { h ^= d[k]; h = Math.imul(h, 16777619) >>> 0; }
@@ -13923,7 +14178,11 @@ async function exportVideo() {
      * 顺序与 lottie 的 AnimationItem.renderFrame 保持一致 —— 先同步表达式与帧状态,再整帧强制重绘;
      * 主动画与弹窗各渲染一次,然后依次叠到合成画布(透明模式不铺背景,保留 alpha)。
      * 兼容导出时这里换成 SVG 光栅化,下游的编码 / 音频 / 进度完全无感。 */
-    const renderFrame = async (n: number) => {
+    const renderFrame = async (n: number, target?: ExportRenderTarget) => {
+      /* 并行流水线会给每一路传自己的画布;单路(默认)仍画进共享的 outCanvas,
+       * 所以下面的取帧、自检、编码都不需要知道"画到哪块布上"。 */
+      const paintCanvas = target ? target.canvas : outCanvas;
+      const paintCtx = target ? target.ctx : octx;
       const __t0 = import.meta.env.DEV ? performance.now() : 0;
       /* 渲染器日志:每帧拆成五段 —— M 主渲染 / P 弹窗 / S 序列图(发生在进入这里之前)/
        * R SVG 光栅化 / C 合成;T 是整帧墙钟。只为日志多几次 performance.now(),
@@ -13945,18 +14204,18 @@ async function exportVideo() {
       }
       const __composeT0 = performance.now();
       // 每帧先清空合成画布!!!透明模式之前缺失:历史帧全部叠加进当前帧 = 残影(上一帧不消失)
-      octx.clearRect(0, 0, w, h);
+      paintCtx.clearRect(0, 0, w, h);
       // 动画画布保持透明,背景通过合成画布垫在下方,避免破坏轨道遮罩合成
       if (bg) {
-        octx.fillStyle = bg;
-        octx.fillRect(0, 0, w, h);
+        paintCtx.fillStyle = bg;
+        paintCtx.fillRect(0, 0, w, h);
       }
       let __rasterMs = 0;
       if (useRaster) {
         // 兼容导出:把主/弹窗这一帧的 SVG 各自光栅化后叠加(与 SVG 预览完全一致)
         const __rasterT0 = performance.now();
         const mainSvg = (renderAnim as any).renderer?.svgElement as SVGSVGElement | null;
-        const mainOk = mainSvg ? await rasterizeSvgFrameToCtx(mainSvg, octx, w, h, rasterStyle) : false;
+        const mainOk = mainSvg ? await rasterizeSvgFrameToCtx(mainSvg, paintCtx, w, h, rasterStyle) : false;
         if (mainOk) rasterOkFrames++; else rasterFailFrames++;
         if (rasterOkFrames === 0 && rasterFailFrames >= 3) {
           throw new Error('本机无法把这个动画的 SVG 帧转成位图(前 3 帧都失败):'
@@ -13964,7 +14223,7 @@ async function exportVideo() {
             + '请改用电脑上的 Chrome / Edge 导出,或换一个不含共用轨道遮罩的动画。');
         }
         const popupSvg = popupExportAnim ? ((popupExportAnim as any).renderer?.svgElement as SVGSVGElement | null) : null;
-        if (popupSvg) await rasterizeSvgFrameToCtx(popupSvg, octx, w, h, rasterStyle);
+        if (popupSvg) await rasterizeSvgFrameToCtx(popupSvg, paintCtx, w, h, rasterStyle);
         __rasterMs = performance.now() - __rasterT0;
         // DEV 性能统计:把光栅化耗时(rasterMs)与整帧耗时(totalMs)累计到 window.__exportStats,
         // 便于在控制台快速判断导出瓶颈在渲染还是在编码;生产构建里这段会被摇掉。
@@ -13973,8 +14232,8 @@ async function exportVideo() {
           st.rasterMs += __rasterMs;
         }
       } else {
-        octx.drawImage(canvas as HTMLCanvasElement, 0, 0);
-        if (popupExportCanvas) octx.drawImage(popupExportCanvas, 0, 0);
+        paintCtx.drawImage(canvas as HTMLCanvasElement, 0, 0);
+        if (popupExportCanvas) paintCtx.drawImage(popupExportCanvas, 0, 0);
       }
       const __composeMs = Math.max(0, performance.now() - __composeT0 - __rasterMs);
       if (import.meta.env.DEV) {
@@ -13983,7 +14242,7 @@ async function exportVideo() {
         st.totalMs += performance.now() - __t0;
       }
       // 自检指纹(240×135 缩放哈希,每帧 <1ms)
-      const sig = frameSignature();
+      const sig = frameSignature(paintCanvas);
       if (sig !== -1) {
         if (prevSig === sig) {
           dupFrames++;
@@ -14032,6 +14291,8 @@ async function exportVideo() {
     /* 录制实际输出的帧率(渲染跟不上时会自动降帧),用于浮层标题与完成提示 */
     let recorderOutputFps = 0;
     const runRecorderGuarded = async (onProgress: (p: number, detail?: string) => void) => {
+      /* 实时录制没有目标码率:提前把体积预言换成"不预估",而不是继续挂着 MP4 的旧估算。 */
+      setExportFileMeta(w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧 · 实时录制,体积取决于编码速度');
       const modes: CaptureMode[] = IS_MOBILE ? ['auto', 'manual'] : ['manual', 'auto'];
       let lastErr: unknown = null;
       for (const mode of modes) {
@@ -14068,6 +14329,23 @@ async function exportVideo() {
      * 完成提示要如实告诉用户这段视频没有声音,而不是让人以为设备坏了。 */
     let silentAudioForced = false;
 
+    /* 并行导出并发度:设置页的偏好 + 本机核数 / 内存(见 src/export-threads.ts)。
+     * SVG 逐帧光栅化会在异步解码期间继续改写同一棵 DOM,不能跨帧并行,那条路固定 1 路;
+     * Canvas 路径按并发度开"渲染 / 位图 / 编码"流水线。手机端恒为 1(稳定优先)。 */
+    const exportPrefs = loadSettings();
+    const exportConcurrency = resolveExportConcurrency({
+      pref: exportPrefs.exportThreads,
+      parallel: exportPrefs.exportParallel,
+      mobile: IS_MOBILE,
+    });
+    const exportLanes = useRaster ? 1 : exportConcurrency.lanes;
+    const concurrencyNote = describeConcurrency(exportConcurrency)
+      + (useRaster ? ' · SVG 逐帧光栅化按单路执行' : '');
+    renderLogAppend('PIPE', concurrencyNote, 'dim');
+    /* 同时落一条用户日志:远程排障时"这次导出开了几路、为什么"必须能从日志文件里查到,
+     * 而不是只能在导出浮层还开着的时候看一眼。 */
+    logs.info('导出', '并发度 · ' + concurrencyNote);
+
     /* 格式分发 —— 每条路都要能在手机上走通:
      *  AVI + 透明   → 无压缩 BGRA,不经过编码器(手机上的内存护栏见上方 dibBytes 那段);
      *  AVI + 非透明 → 有方案走 H.264,方案被拒或压根没有就退 MJPEG 兼容格式(老浏览器也能出片);
@@ -14103,18 +14381,20 @@ async function exportVideo() {
           if (!(e instanceof EncoderConfigError)) throw e;
           updateExportProgress(0, 'H.264 编码不可用,改用兼容格式(MJPEG)…', (e as Error).message);
           exportFormatTag.textContent = 'AVI · MJPEG 兼容格式 · ' + fr + 'fps' + popupTag;
+          setExportFileMeta(w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧 · MJPEG,体积取决于画面复杂度');
           setRenderLogTotal(totalFrames);
           await exportVideoAvi(data, srcCanvas, renderFrame, totalFrames, fr, onMjpeg, 'mjpeg', animFrameOf);
         }
       } else {
         updateExportProgress(0, '本机没有可用的 H.264 编码器,改用兼容格式(MJPEG)…', encodeSupportSummary());
         exportFormatTag.textContent = 'AVI · MJPEG 兼容格式 · ' + fr + 'fps' + popupTag;
+        setExportFileMeta(w + '×' + h + ' · ' + fr + 'fps · ' + totalFrames + ' 帧 · MJPEG,体积取决于画面复杂度');
         setRenderLogTotal(totalFrames);
         await exportVideoAvi(data, srcCanvas, renderFrame, totalFrames, fr, onMjpeg, 'mjpeg', animFrameOf);
       }
     } else if (plan) {
       try {
-        await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(plan), plan.fps, onMp4, plan, animFrameOfPlan(plan));
+        await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(plan), plan.fps, onMp4, plan, animFrameOfPlan(plan), { lanes: exportLanes });
       } catch (e) {
         if (e instanceof AudioCodecUnavailableError) {
           /* 本机有 H.264、却没有可用的 AAC 音频编码器:MP4 容器装不了 PCM 音轨,
@@ -14135,7 +14415,7 @@ async function exportVideo() {
             usedRecorder = false;
             exportFormatTag.textContent = formatLabel + ' · 无音轨(本机无法编码音频)';
             setRenderLogTotal(framesOfPlan(plan));
-            await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(plan), plan.fps, onMp4, plan, animFrameOfPlan(plan), { allowSilentAudio: true });
+            await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(plan), plan.fps, onMp4, plan, animFrameOfPlan(plan), { allowSilentAudio: true, lanes: exportLanes });
             silentAudioForced = true;
           }
         } else if (e instanceof EncoderConfigError) {
@@ -14151,7 +14431,7 @@ async function exportVideo() {
             exportFormatTag.textContent = formatLabel + ' → ' + lower.width + '×' + lower.height + '@' + lower.fps + '(重试)';
             setRenderLogTotal(framesOfPlan(lower));
             try {
-              await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(lower), lower.fps, onMp4, lower, animFrameOfPlan(lower));
+              await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(lower), lower.fps, onMp4, lower, animFrameOfPlan(lower), { lanes: exportLanes });
               recovered = true;
             } catch (retryErr) {
               if (retryErr instanceof ExportCancelledError) throw retryErr;
@@ -14734,12 +15014,22 @@ async function bootApp() {
 /* 启动:主题(同步,顶栏主题开关随即出现)+ 数据加载。
  *  组件升级不在这里 —— 它由 import './ui-upgrade' 的顶层 await 保证已在本文件模块体之前完成。 */
 initThemeAndSwitch();
+/* 窗口边框要在首屏就位(否则会先看到系统标题栏、再被自绘按钮替换);
+ * 它只读 window.dfaeWindow,不依赖其它模块的初始化顺序。 */
+initWindowFrame();
 void bootApp();
 
 /* 移动端接管:只在手机 / 平板上生效。
  * 视图状态通过参数传进去,而不是让 mobile.ts 反向 import 本文件 ——
  * 入口模块与它互相 import 会成环,环里的顶层求值顺序很难保证。
  * 桌面端走到这里时 initMobileUI 会立即返回(判定见 mobile.ts 的 resolveMobile)。 */
+/* 导航轨必须在移动端接管之前建好:mobile.ts 要按真实的 .rail-item 量底栏指示条,
+ * 并在手机端去掉「下载列表」那一格(拿不到下载桥时它本来就不该出现)。 */
+initAppNav({
+  isMobile: IS_MOBILE,
+  hasDownloads: !!((window as any).dfaeDownloads && typeof (window as any).dfaeDownloads.reveal === 'function'),
+});
+
 initMobileUI({
   isMobile: IS_MOBILE,
   stage: previewStage,

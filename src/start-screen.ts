@@ -22,12 +22,19 @@
  * ========================================================================== */
 
 import { checkForUpdate, type Platform } from './update-check';
+/* 功能模块系统:注册表负责"有哪些功能"(扫描 src/features/<id>/feature.ts),
+ * 这里的页面表 / 路由 / 按需挂载全部按它生成 —— 外壳不认识任何一个具体功能。 */
+import { selectFeatures } from './features/registry';
+import type { FeatureManifest } from './features/types';
 /* 更新检查的结果写进日志页:远程排障时"到底查没查、查到什么"是第一个要回答的问题。 */
 import { logs } from './logs';
 /* 开发者日志:更新检查的请求源 / 版本 / 失败原因也进原始流 */
 import { devEvent } from './devlog';
 
-export type PageId = 'home' | 'editor' | 'image' | 'about' | 'logs' | 'audio' | 'icons';
+/** 页面 id 不再写死在这里:核心页 + 注册表扫到的功能模块共同决定路由表
+ *  (见 src/features/registry.ts)。删掉一个功能目录,它的 id 与入口一起消失,
+ *  不需要回来改这份类型。 */
+export type PageId = string;
 
 export type AppShellHooks = {
   /** 手机 / 平板(与 mobile.ts 同一套判定,由 main.ts 的 IS_MOBILE 传进来) */
@@ -95,13 +102,10 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   const viewHome = document.getElementById('viewHome');
   const viewAbout = document.getElementById('viewAbout');
   const viewLogs = document.getElementById('viewLogs');
-  const viewAudio = document.getElementById('viewAudio');
-  const viewIcons = document.getElementById('viewIcons');
   const viewEditor = document.querySelector<HTMLElement>('.layout');
-  const viewImage = document.getElementById('viewImage');
   const rail = document.getElementById('appRail');
   const navButtons = Array.from(document.querySelectorAll<HTMLElement>('.rail-item'));
-  const navDownloads = document.getElementById('navDownloads');
+
 
   /* ---------- 导航轨的滑动选中块(桌面)----------
    * 选中态不再由每一行自己"啪"地换底色,而是一枚铺满行宽的浅色块从上一行滑到下一行。
@@ -140,6 +144,7 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   const btnOpenEditor = document.getElementById('btnOpenEditor') as HTMLButtonElement | null;
   const btnGoImage = document.getElementById('btnGoImage') as HTMLButtonElement | null;
   const btnGoAbout = document.getElementById('btnGoAbout') as HTMLButtonElement | null;
+  const btnGoSettings = document.getElementById('btnGoSettings') as HTMLButtonElement | null;
   const homeChannel = document.getElementById('homeChannel');
   const homeLast = document.getElementById('homeLast');
   const homeRecent = document.getElementById('homeRecent') as HTMLButtonElement | null;
@@ -161,7 +166,23 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   const btnOpenDir = document.getElementById('btnOpenDir') as HTMLButtonElement | null;
   const aboutPath = document.getElementById('aboutPath');
 
-  const pages: Record<PageId, HTMLElement | null> = { home: viewHome, editor: viewEditor, image: viewImage, about: viewAbout, logs: viewLogs, audio: viewAudio, icons: viewIcons };
+  /* ---------- 页面表:核心页 + 功能模块 ----------
+   * 核心页是 index.html 里已有的容器(主页 / 编辑器 / 日志 / 关于);
+   * 功能模块的 <section> 由 ensureFeaturePage 在**第一次进入**时创建 ——
+   * 页面 DOM、样式、解析库都等到那一刻才下载。所以这张表是可增长的。 */
+  const pages = new Map<string, HTMLElement>();
+  const corePages: Array<[string, HTMLElement | null]> = [
+    ['home', viewHome], ['editor', viewEditor], ['about', viewAbout], ['logs', viewLogs],
+  ];
+  for (const [id, el] of corePages) if (el) pages.set(id, el);
+
+  /* 当前环境下出现的功能(手机端会滤掉 platform: 'desktop' 的那两个)。 */
+  const features: FeatureManifest[] = selectFeatures({ isMobile: hooks.isMobile });
+  const featureById = new Map<string, FeatureManifest>(features.map((f) => [f.id, f] as [string, FeatureManifest]));
+  /** 已成功挂载的页面(失败会从集合里删掉,下次进入可重试)。 */
+  const featureBooted = new Set<string>();
+  /** 每个功能自己的宿主挂载点。 */
+  const featureHosts = new Map<string, HTMLElement>();
   /* 「跑在桌面客户端里」与「用的是手机 UI」是两件事,判定必须**移动端优先**。
    * 安卓 APK 里挂着同一个 window.dfaeDesktop 桥接层(它本来就叫这个名字,提供的是"能落盘 /
    * 能开系统浏览器"这一层能力),所以 isDesktopApp 在手机上同样成立 —— 只看它,关于页就会
@@ -180,11 +201,64 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   let checking = false;
   let lastUpdate: { state: 'latest' | 'available' | 'error'; html: string; title: string } | null = null;
 
-  /* 下载列表不是一页:它复用既有的 #downloadsPanel(已是完整的下载管理器)。
-   * 手机端没有这一项;网页版也没有主进程的落盘 / 历史能力 ——
-   * 以前只隐藏了顶栏那枚按钮,导航轨里这一项仍然可点但什么都不会发生(死入口)。
-   * 现在两项共用同一条判据:没有 reveal 能力就不出现(隐藏后也不在 Tab 顺序里)。 */
-  if (navDownloads) navDownloads.hidden = hooks.isMobile || !hooks.hasExportDir;
+  /* ---------- 功能模块:页面容器与按需挂载 ----------
+   * 每个功能在第一次被进入时才拥有自己的 <section class="page"> 与宿主 <div>:
+   * 容器按清单里的 pageClass / hostClass / hostId 生成(缺省 page-<id> / <id>-host / <id>Mount),
+   * 结构与以前写死在 index.html 里的那几段一致 —— 区别只是"谁来创建"。
+   * 删掉一个功能目录,index.html 里不会留下孤儿容器,外壳也不用改。 */
+  function ensureFeaturePage(man: FeatureManifest): HTMLElement | null {
+    const known = pages.get(man.id);
+    if (known) { mountFeature(man); return known; }
+    const stack = document.querySelector('.app-body');
+    if (!stack) return null;
+    const section = document.createElement('section');
+    section.className = 'page ' + (man.pageClass || 'page-' + man.id);
+    section.id = 'view' + man.id.charAt(0).toUpperCase() + man.id.slice(1);
+    section.hidden = true;
+    section.setAttribute('aria-label', man.title);
+    const host = document.createElement('div');
+    host.className = man.hostClass || man.id + '-host';
+    host.id = man.hostId || man.id + 'Mount';
+    section.appendChild(host);
+    stack.appendChild(section);
+    pages.set(man.id, section);
+    featureHosts.set(man.id, host);
+    mountFeature(man);
+    return section;
+  }
+
+  /** 懒加载页面实现。失败只记一行警告并允许下次重试:一个功能挂了不该把外壳带崩。 */
+  function mountFeature(man: FeatureManifest): void {
+    if (featureBooted.has(man.id)) return;
+    const host = featureHosts.get(man.id);
+    if (!host) return;
+    featureBooted.add(man.id);
+    void man.load()
+      .then((mod) => mod.mount(host))
+      .catch((err) => {
+        featureBooted.delete(man.id);
+        console.warn('[功能模块] ' + man.title + ' 加载失败:', err);
+      });
+  }
+
+  /** 页面 id 是否可达:核心页,或本次构建里声明的功能(功能页首次解析时才建容器)。 */
+  function knownPage(page: unknown): page is string {
+    if (typeof page !== 'string' || !page) return false;
+    return pages.has(page) || featureById.has(page);
+  }
+
+  /** id → 容器;功能页在第一次解析时创建容器并开始懒加载。 */
+  function resolvePage(page: string): HTMLElement | null {
+    const hit = pages.get(page);
+    if (hit) return hit;
+    const man = featureById.get(page);
+    return man ? ensureFeaturePage(man) : null;
+  }
+
+  /* 主页上的两个功能入口:对应的功能模块不存在时(被删掉 / 本机没有这份源码)一并隐藏,
+   * 免得留下"点了没反应"的死按钮。 */
+  if (btnGoImage && !featureById.has('image')) btnGoImage.hidden = true;
+  if (btnGoSettings && !featureById.has('settings')) btnGoSettings.hidden = true;
 
   /* ---------- 版本 / 渠道文案 ---------- */
   function paintVersion(): void {
@@ -267,23 +341,23 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   window.addEventListener('popstate', (e) => {
     if (!wantHistory) return;
     const raw = e.state && e.state.dfaePage;
-    const page: PageId = raw === 'editor' || raw === 'image' || raw === 'about' || raw === 'logs' || raw === 'audio' || raw === 'icons' ? raw : 'home';
+    /* 返回目标按当前构建的页面表判定:被删掉的功能自然退化为主页。 */
+    const page: PageId = knownPage(raw) ? raw : 'home';
     suppressHistory = true;
     showPage(page, { history: 'none' });
     suppressHistory = false;
   });
 
   function showPage(page: PageId, opts: { history?: 'push' | 'replace' | 'none' } = {}): void {
-    const target = pages[page] || null;
+    /* resolvePage 对功能页会顺手建容器 + 触发懒加载;不可达的 id 直接忽略。 */
+    const target = resolvePage(page);
     if (!target) return;
     const mode = opts.history || 'push';
     if (!suppressHistory) pushPage(page, mode);
     const changed = current !== page;
     current = page;
     root.dataset.page = page;
-    for (const id of ['home', 'editor', 'image', 'about', 'logs', 'audio', 'icons'] as PageId[]) {
-      const el = pages[id];
-      if (!el) continue;
+    for (const [id, el] of pages) {
       const on = id === page;
       el.hidden = !on;
       el.toggleAttribute('inert', !on);
@@ -309,12 +383,8 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
     /* 关于页每次进来重画一次设备信息:旋屏 / 换主题 / 换渲染器之后再进来,看到的才是当前值 */
     if (page === 'about') paintDeviceInfo();
     if (page === 'editor') hooks.onEnterEditor();
-    /* 图片编辑器整页由 src/image-page.ts 在第一次进入时搭建(动态 import,
-     * 让 ag-psd 与那张 PSD 示例只在真正用到时才下载)。 */
-    if (page === 'image') ensureImagePage();
-    /* UI 图标提取页同理按需加载:整页 DOM 与交互都在 src/icons-page.ts,
-     * 不进动画编辑器首屏。 */
-    if (page === 'icons') ensureIconsPage();
+    /* 功能页的挂载已经在 resolvePage 里做完了(第一次进入才 import 页面实现)。
+     * 这里不再有"每个功能一段 if":新功能只改 src/features/<id>/feature.ts。 */
     /* 旧事件名保留:mobile.ts 的首次手势提示等的是「进编辑器」这一刻。
      * 语义映射:编辑器 = 'editor',其它页 = 'home'(提示只关心"是否在编辑器里")。 */
     try {
@@ -322,36 +392,6 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
     } catch { /* 老环境没有 CustomEvent 构造器也无所谓:data-page 是唯一权威 */ }
   }
 
-  /* ---------- 图片编辑器:按需加载 ----------
-   * 整页 DOM 与 PSD 解析库(ag-psd)都只在第一次进入图片编辑器时加载:动画编辑器的首屏
-   * 不该为另一个编辑器多下载一份解析器和一张 11MB 的内置示例图。加载失败只记一行警告并
-   * 允许下次重试 —— 页面本身是空的挂载点,不会把外壳带崩。 */
-  let imagePageBooted = false;
-  function ensureImagePage(): void {
-    if (imagePageBooted) return;
-    imagePageBooted = true;
-    void import('./image-page')
-      .then((mod) => mod.initImagePage())
-      .catch((err) => {
-        imagePageBooted = false;
-        console.warn('[图片编辑器] 模块加载失败:', err);
-      });
-  }
-
-  /* ---------- UI 图标提取页:按需加载 ----------
-   * 与图片编辑器同一套策略:整页 DOM/交互都在 src/icons-page.ts,第一次进入
-   * 才下载;加载失败允许下次重试,页面本身只是个空挂载点。 */
-  let iconsPageBooted = false;
-  function ensureIconsPage(): void {
-    if (iconsPageBooted) return;
-    iconsPageBooted = true;
-    void import('./icons-page')
-      .then((mod) => mod.initIconsPage())
-      .catch((err) => {
-        iconsPageBooted = false;
-        console.warn('[图标提取] 模块加载失败:', err);
-      });
-  }
 
   /* ---------- 关于页:检查更新 / 应用内下载安装 ----------
    * 两种更新形态:
@@ -871,7 +911,11 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   applyRail(railCollapsed, false);
 
   function toggleRail(): void {
-    railCollapsed = !railCollapsed;
+    /* 现读 <html data-rail>,而不是用闭包里的 railCollapsed:设置页也会改这个状态
+     * (「侧边栏默认展开」),闭包变量会过期,下一次 Ctrl+B 就会"点一下反而回到原状"。
+     * 目标态 = 当前态取反:现在收起 → 展开(false),现在展开 → 收起(true)。 */
+    const nowCollapsed = root.dataset.rail !== 'expanded';
+    railCollapsed = !nowCollapsed;
     applyRail(railCollapsed);
     /* 侧边栏宽度变了 → 编辑器舞台宽度也变了。ResizeObserver 下一帧才跑,
      * 这里主动补一次,切换那一帧就不会看到错位的缩放。
@@ -908,10 +952,11 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
       hooks.openDownloads();
       return;
     }
-    if (page !== 'home' && page !== 'editor' && page !== 'image' && page !== 'about' && page !== 'logs' && page !== 'audio' && page !== 'icons') return;
+    /* 可达性只看页面表与功能清单 —— 不在这里再列一遍页面 id。 */
+    if (!knownPage(page)) return;
     /* 同一页再点一次:手机上按惯例是"回到顶部"(而不是什么都不发生) */
     if (page === current) {
-      if (hooks.isMobile) pages[page]?.scrollTo({ top: 0, behavior: 'smooth' });
+      if (hooks.isMobile) pages.get(page)?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     showPage(page);
@@ -1204,6 +1249,17 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   }
   if (btnGoImage) btnGoImage.addEventListener('click', () => showPage('image'));
   if (btnGoAbout) btnGoAbout.addEventListener('click', () => showPage('about'));
+  if (btnGoSettings) btnGoSettings.addEventListener('click', () => showPage('settings'));
+  /* 上面三个按钮所在的页面可能不存在对应功能模块(见 featureById 判断处),
+   * 不存在的已经在初始化时隐藏,这里即使被程序化点一下也会被 resolvePage 拦掉。 */
+
+  /* 设置页里的「关于与更新」等跳转入口统一走这个事件,避免子模块反向 import 本文件(会成环)。
+   * 事件只在页面外壳层被监听,detail 必须是合法 PageId。 */
+  window.addEventListener('dfae:navigate', (e) => {
+    const raw = (e as CustomEvent).detail;
+    /* 合法的目标 = 当前构建里真的存在的页面(核心页 / 已声明的功能)。 */
+    if (knownPage(raw)) showPage(raw);
+  });
 
   /* 主页右卡:点整张卡 = 进编辑器 + 载入这一套。先切页再载入 —— 切页是即时的,
    * 载入可能要等数据包下载,用户至少先看到编辑器,而不是对着主页等。 */
@@ -1241,7 +1297,8 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
   let initial: PageId = 'home';
   try {
     const q = new URLSearchParams(location.search).get('view');
-    if (q === 'editor' || q === 'image' || q === 'about' || q === 'home' || q === 'logs') initial = q;
+    /* 任何可达页面都可以用 ?view=<id> 直达(功能页同样),拼错的 id 退回主页。 */
+    if (knownPage(q)) initial = q;
   } catch { /* 读不到参数就用默认页 */ }
   showPage(initial, { history: 'replace' });
 

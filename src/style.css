@@ -4980,3 +4980,93 @@ html.is-theme-fading *::after {
   .logs-hint.is-leaving { animation-name: df-logs-hint-fade-out; }
   .log-row.is-new::after { animation: none; }
 }
+
+
+/* ============================================================================
+ * 12. 导航轨分组 · 侧栏区块步进(2026-11)
+ * ---------------------------------------------------------------------------
+ * 这里只补"结构变了"的两件样式,不引入任何新配色、新圆角、新时长:
+ *   · .rail-group —— 创作 / 工具 / 系统的分组名;收起态退化成一条 1px 分隔线。
+ *     分组不是可点元素,所以不做 hover、不进 Tab 顺序(HTML 里 aria-hidden)。
+ *   · .rail-items 允许滚动 —— 分组后条目变多,矮窗口(<=700px)下必须能滚到底,
+ *     否则「设置」会被 56px 的 rail-foot 直接盖住。滚动条隐藏,鼠标滚轮仍然可用。
+ *   · .side-nav-step —— 跳转条两侧的上一节 / 下一节,26px(--h-sm 档),
+ *     与跳转下拉同一行:跳相邻区块不必反复展开下拉。
+ * ========================================================================== */
+.rail-items {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.rail-items::-webkit-scrollbar { width: 0; height: 0; }
+
+.rail-group {
+  flex: none;
+  margin: 10px 10px 3px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.rail-group:first-child { margin-top: 2px; }
+html[data-rail='collapsed'] .rail-group {
+  height: 1px;
+  margin: 7px 6px;
+  background: var(--line);
+  color: transparent;
+  font-size: 0;
+  line-height: 0;
+}
+
+.side-nav-step {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--h-sm);
+  height: var(--h-sm);
+  padding: 0;
+  color: var(--text-3);
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.side-nav-step .bi { width: 10px; height: 10px; }
+.side-nav-step:hover { color: var(--text); border-color: var(--line-accent); background: var(--surface-hover); }
+.side-nav-step:active { background: var(--surface-2); transform: scale(0.94); }
+.side-nav-step:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.side-nav-step[disabled] { color: var(--text-disabled); border-color: var(--line); cursor: not-allowed; }
+
+/* 设置页 / 图标页这类"挂载点交给模块"的页面:宿主撑满页面高度,
+ * 模块自己的 .page-scroll 负责最大宽度与内边距。 */
+.page-settings .settings-host { min-height: 100%; }
+
+
+/* 展开态导航项必须左对齐:fluent-button 的默认 justify-content 是居中,
+ * 于是「主页」这种两个字的内容整体右移、「音频提取」四个字的靠左 ——
+ * 一列下来图标和文字的起点参差,看着像没排过版。顶栏的同一颗按钮可以居中,
+ * 导航轨不行:它的阅读方式是一列左对齐的清单。收起态才回到居中(图标单列)。
+ * 手机端底栏是横排图标 + 文字,另有自己的对齐规则(见 mobile.css 第 11 节),这里不碰。 */
+html:not([data-ui='mobile']) .rail-item { justify-content: flex-start; }
+html:not([data-ui='mobile']) .rail-item::part(content) { justify-content: flex-start; }
+html[data-rail='collapsed']:not([data-ui='mobile']) .rail-item,
+html[data-rail='collapsed']:not([data-ui='mobile']) .rail-item::part(content) { justify-content: center; }
+
+
+/* 弹窗文字的对齐下拉换成自绘下拉后,壳需要自己的最小宽度与高度(原来写在 select 上) */
+.text-item .df-select { flex: none; min-width: 84px; }
+.text-item .df-select-btn {
+  height: var(--h-ctl);
+  padding: 0 var(--sp-2);
+  padding-right: 26px;
+  font-size: 12px;
+}
+

@@ -43,11 +43,31 @@ const { createDownloads } = require('./downloads.cjs');
  * 与 downloads 一样延迟到 bootstrap 里创建 —— 目录在 userData 下,ready 之前拿到的
  * 可能还不是最终位置(受 --user-data-dir 等开关影响)。 */
 const { createLogs, logDebug, logInfo, logWarn, logError } = require('./logs.cjs');
+/* ---------- 本机专属模块(音频提取 / UI 图标提取)----------
+ * 这两套能力(前端 src/features/audio、src/features/icons,以及这里的 electron/audio、
+ * electron/icons)只在开发机源码里存在,不进公开仓库:它们读的是游戏自带的 pak,
+ * 属于不分发的本地工具。公开克隆里这两个目录是缺的,所以**必须可选加载**:
+ *   · 目录缺失 → 服务为 null,IPC 一律回 "尚未就绪",应用照常启动;
+ *   · 目录存在(本机 / 打包机)→ 与以前完全一样地创建服务。
+ * 别把这里改回 require():缺目录时主进程会在启动阶段直接抛 MODULE_NOT_FOUND。 */
+function optionalRequire(id) {
+  try {
+    return require(id);
+  } catch (err) {
+    const code = err && err.code;
+    const message = String((err && err.message) || '');
+    /* 只有"缺的正是这个可选模块本身"才算可选;它内部少依赖要照常炸出来。 */
+    if ((code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') && message.includes(id)) return null;
+    throw err;
+  }
+}
 /* 音频提取:读游戏 pak -> 抽 Wwise 音频 -> vgmstream 解码试听。见 electron/audio/。
  * 与本文件其余部分一样,只暴露具名 IPC,不给渲染进程任何文件系统能力。 */
-const { createAudioService } = require('./audio/service.cjs');
+const audioModule = optionalRequire('./audio/service.cjs');
 /* UI 图标提取:从游戏 pak 里解 PaperSprite + BC7 图集裁出 PNG。见 electron/icons/。 */
-const { createIconsService } = require('./icons/service.cjs');
+const iconsModule = optionalRequire('./icons/service.cjs');
+const createAudioService = audioModule ? audioModule.createAudioService : null;
+const createIconsService = iconsModule ? iconsModule.createIconsService : null;
 
 /* ---------------------------------------------------------------------------
  * 0. 运行期常量与命令行开关
@@ -104,6 +124,32 @@ const APP_ID = 'top.tfrstudio.dfae';
 const DEFAULT_BOUNDS = { width: 1480, height: 940 };
 const MIN_BOUNDS = { width: 1024, height: 640 };
 const BG_COLOR = '#0f1115';                        // 与站点加载界面的底色一致,避免起窗时白闪
+
+/* 窗口边框形态(自绘标题栏见 src/window-frame.ts):
+ *   · Windows —— 无边框(frame:false),右上角三枚窗口按钮由渲染进程自己画;
+ *   · macOS —— 保留系统红绿灯(titleBarStyle:'hiddenInset')。preload 在 macOS 上
+ *     不暴露 window.dfaeWindow,页面也就不会画第二套控件。产品只发 Windows,
+ *     这一支只是为了开发机上的观感不倒退。
+ * thickFrame 显式为 true:无边框窗口只有在 WS_THICKFRAME 风格下才有四边/四角的拉伸
+ * 热区与系统投影,少了它就是"能拖不能拉"的窗口。
+ * 在 createWindow 里它排在 restored 之后:窗口尺寸/位置来自 window-state.json 的记忆,
+ * 边框形态永远来自平台,两者互不覆盖。 */
+const WINDOW_CHROME = process.platform === 'darwin'
+  ? { titleBarStyle: 'hiddenInset' }
+  : {
+      /* Windows:无边框 + 系统绘制的窗口按钮覆盖层(titleBarOverlay)。
+       * 为什么不再让页面自绘三枚按钮:页面上的按钮位于拖动区附近时,真实鼠标的命中
+       * 在部分环境下会被 Chromium/Windows 判成标题栏(表现为 hover 没有、click 不进来,
+       * 而合成点击又能过)。系统覆盖层由 Windows 自己绘制与命中,永远可点,
+       * 悬停 / 按下 / 最大化吸附也都是系统原生行为;视觉上仍是"无边框标题栏"。 */
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: '#2b2b2e',
+        symbolColor: '#f2f2f4',
+        height: 32,
+      },
+      thickFrame: true,
+    };
 
 /* 预览音效不该被"自动播放策略"拦住:桌面应用里没有浏览器那种"用户手势"语义,
  * 站点按空格播放动画时若带音频,默认策略会静默拒播,表现就是"点了没声音"。 */
@@ -488,6 +534,10 @@ function createWindow(origin, restored) {
   const win = new BrowserWindow({
     ...DEFAULT_BOUNDS,
     ...(restored || {}),
+    /* 无边框(macOS 是 hiddenInset):只换边框这一层,内容布局与下面每一项都不变 */
+    ...WINDOW_CHROME,
+    /* 无边框窗口的拉伸热区靠这两项保住:最小尺寸本身仍在,resizable 保持默认 true */
+    resizable: true,
     minWidth: MIN_BOUNDS.width,
     minHeight: MIN_BOUNDS.height,
     show: false,
@@ -508,6 +558,14 @@ function createWindow(origin, restored) {
   });
   win.removeMenu();                       // 先移掉默认英文菜单,再挂中文菜单
   buildMenu(win, origin);
+  /* 最大化 / 还原时把新状态推给页面:右上角那枚按钮要换图标与 aria-label。
+   * 除了用户点按钮,Win+↑、拖到屏幕上沿、系统缩放这些动作也会走到这两个事件上,
+   * 所以推送放在窗口事件里,而不是放在 IPC 的 toggle 分支里。 */
+  win.on('maximize', () => pushMaximizedState(win));
+  win.on('unmaximize', () => pushMaximizedState(win));
+  /* 页面重新加载 / 首帧之后补一条:恢复上次的"最大化"状态发生在 ready-to-show,
+   * 那一刻页面可能还没订上广播,补推一次让按钮的初始形态一定正确。 */
+  win.webContents.on('did-finish-load', () => pushMaximizedState(win));
   win.once('ready-to-show', () => {
     if (restored && restored.maximized) win.maximize();
     if (!SMOKE) win.show();
@@ -545,6 +603,75 @@ function loadAppIcon() {
   return undefined;
 }
 
+/* ---------------------------------------------------------------------------
+ * 4b. 无边框窗口控制(win:*)
+ *
+ * 无边框后系统标题栏没了,最小化 / 最大化-还原 / 关闭这两件事就得由页面上的按钮发起。
+ * 这里只做四个具名通道(见 preload.cjs 的 window.dfaeWindow):
+ *   win:minimize / win:toggle-maximize / win:close   —— 单向动作,send 即可,不用回值;
+ *   win:is-maximized                                 —— 页面初始化时问一次当前状态;
+ *   win:maximized                                    —— 反向广播(最大化/还原时由窗口事件推)。
+ *
+ * 两条硬要求:
+ *   1) 一律用 BrowserWindow.fromWebContents(event.sender) 反查窗口,不认模块级的 mainWindow ——
+ *      通道属于"发起它的那个窗口",将来多开窗口也不会互相操作;
+ *   2) 按钮之外没有别的杠杆:这里不新增任何读写文件 / 执行命令的能力。
+ * ------------------------------------------------------------------------- */
+/** 从 IPC 事件找回发起它的窗口;窗口已销毁时返回 null。 */
+function windowFromEvent(event) {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return win && !win.isDestroyed() ? win : null;
+}
+
+ipcMain.on('win:minimize', (event) => {
+  const win = windowFromEvent(event);
+  if (win) win.minimize();
+});
+
+/* 最大化与还原合并成一个通道:页面那枚按钮本来就只有一个动作(切换),
+ * 判断放在主进程,页面不必先问状态再决定调哪个,也就不会出现"问完状态它变了"。 */
+ipcMain.on('win:toggle-maximize', (event) => {
+  const win = windowFromEvent(event);
+  if (!win) return;
+  try {
+    if (win.isMaximized()) win.unmaximize();
+    else win.maximize();
+  } catch (e) {
+    mlog('warn', '窗口最大化切换失败', (e && e.message) || String(e));
+  }
+});
+
+/* close 而不是 destroy:走正常关闭流程(close 事件里要保存窗口尺寸并写日志)。 */
+ipcMain.on('win:close', (event) => {
+  const win = windowFromEvent(event);
+  if (win) win.close();
+});
+
+/* 系统覆盖层的配色跟随主题:渲染进程把顶栏底色与文字色发过来(只接受 #RRGGBB)。
+ * setTitleBarOverlay 只在支持覆盖层的平台存在,旧版/其它平台静默忽略。 */
+ipcMain.on('win:overlay-style', (event, payload) => {
+  const win = windowFromEvent(event);
+  if (!win || typeof win.setTitleBarOverlay !== 'function') return;
+  const color = payload && /^#[0-9a-fA-F]{6}$/.test(payload.color) ? payload.color : '#2b2b2e';
+  const symbolColor = payload && /^#[0-9a-fA-F]{6}$/.test(payload.symbolColor) ? payload.symbolColor : '#f2f2f4';
+  const rawH = payload && Number(payload.height);
+  const height = Number.isFinite(rawH) ? Math.max(24, Math.min(64, Math.round(rawH))) : 32;
+  try { win.setTitleBarOverlay({ color, symbolColor, height }); } catch { /* 平台不支持:忽略 */ }
+});
+
+ipcMain.handle('win:is-maximized', (event) => {
+  const win = windowFromEvent(event);
+  return !!(win && win.isMaximized());
+});
+
+/** 把"现在是不是最大化"推给页面(渲染进程的 window.dfaeWindow.onMaximizeChange)。 */
+function pushMaximizedState(win) {
+  if (!win || win.isDestroyed()) return;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed()) return;
+  try { wc.send('win:maximized', win.isMaximized()); } catch { /* 页面正在销毁,忽略 */ }
+}
+
 async function bootstrap() {
   app.setAppUserModelId(APP_ID);          // Windows 通知/任务栏归组要靠它
 
@@ -559,21 +686,29 @@ async function bootstrap() {
   }
 
   /* 音频提取服务:同样等 ready 之后创建(索引与设置都存在 userData 下)。
-   * 失败不阻塞启动 —— 没有它,音频提取页只是显示为不可用。 */
-  try {
-    audioService = createAudioService({ userData: app.getPath('userData'), getWindow: () => mainWindow });
-  } catch (e) {
-    audioService = null;
-    console.error('[audio] 初始化失败:', e);
+   * 本机没有这份源码时可选项会加载出 null —— 跳过创建,启动照旧(见文件头的 optionalRequire)。 */
+  if (createAudioService) {
+    try {
+      audioService = createAudioService({ userData: app.getPath('userData'), getWindow: () => mainWindow });
+    } catch (e) {
+      audioService = null;
+      console.error('[audio] 初始化失败:', e);
+    }
+  } else {
+    mlog('info', '音频提取模块未随本次构建提供', 'electron/audio 缺失(本机专属模块),相关入口不会出现');
   }
 
   /* UI 图标提取服务:与音频提取同一套基建(pak 读取 / 密钥 / Oodle),独立成模块。
    * 失败不阻塞启动 —— 图标页只会显示为不可用。 */
-  try {
-    iconsService = createIconsService({ userData: app.getPath('userData'), getWindow: () => mainWindow });
-  } catch (e) {
-    iconsService = null;
-    console.error('[icons] 初始化失败:', e);
+  if (createIconsService) {
+    try {
+      iconsService = createIconsService({ userData: app.getPath('userData'), getWindow: () => mainWindow });
+    } catch (e) {
+      iconsService = null;
+      console.error('[icons] 初始化失败:', e);
+    }
+  } else {
+    mlog('info', '图标提取模块未随本次构建提供', 'electron/icons 缺失(本机专属模块),相关入口不会出现');
   }
 
   /* 进程级异常:以前这些只在开发者工具的终端里一闪而过,打包版连终端都没有。

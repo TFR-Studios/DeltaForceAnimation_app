@@ -38,6 +38,23 @@ jobs:
           cache: npm
       - name: 安装依赖
         run: npm ci
+      # 音频提取 / 图标提取是**本机专属模块**:源码不进公开仓库(.gitignore),
+      # 所以公开 CI 默认打出来的包不含这两格入口(应用照常启动,外壳自动少两格)。
+      # 想让 CI 也出带解包功能的安装包:把 src/features/audio、src/features/icons、
+      # electron/audio、electron/icons(以及 tools 里的图标/音频回归脚本)按**仓库相对路径**
+      # 打成 tar.gz -> base64,存进仓库 secret DFAE_LOCAL_FEATURES,这一步会就地解开。
+      - name: 注入本机专属模块(可选)
+        shell: bash
+        env:
+          DFAE_LOCAL_FEATURES: ${{ secrets.DFAE_LOCAL_FEATURES }}
+        run: |
+          if [ -z "$DFAE_LOCAL_FEATURES" ]; then
+            echo "::notice::未配置 DFAE_LOCAL_FEATURES,本次构建不含音频 / 图标提取(公开仓库的预期形态)"
+            exit 0
+          fi
+          printf '%s' "$DFAE_LOCAL_FEATURES" | base64 -d > local-features.tgz
+          tar -xzf local-features.tgz
+          ls -d src/features/audio src/features/icons electron/audio electron/icons
       - name: 构建前端(类型检查 + Vite)
         run: npm run build
       - name: 打包(免安装目录 + 便携版单文件)

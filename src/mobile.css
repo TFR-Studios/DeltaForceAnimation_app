@@ -1348,3 +1348,10 @@ html[data-ui='mobile'] .export-file .dw-meta {
 /* 音频提取依赖主进程读 pak / Oodle 解压,手机端没有这套能力,导航项直接不出现。 */
 html[data-ui='mobile'] .rail-item[data-page='audio'] { display: none; }
 /* 图片编辑器在手机端开放:底栏第五格进入 #viewImage,页面内部用手机专用控制条 + 分区 chips。 */
+
+/* 设置入口在桌面导航轨里;手机底栏固定五格,设置从主页的「设置」按钮进入,
+ * 不在底栏再挤一格(六格会把中文标签压到不可读)。分组名同理不参与底栏。 */
+html[data-ui='mobile'] .rail-item[data-page='settings'] { display: none; }
+html[data-ui='mobile'] .rail-group { display: none; }
+html[data-ui='mobile'] .rail-items { overflow: visible; }
+

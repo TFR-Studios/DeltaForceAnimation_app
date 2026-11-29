@@ -156,46 +156,10 @@
           </button>
         </div>
         <div class="rail-items">
-          <button type="button" class="rail-item is-active" data-page="home" title="主页">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-            <span>主页</span>
-          </button>
-          <button type="button" class="rail-item" data-page="editor" title="动画编辑器">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 9.003a1 1 0 0 1 1.517-.859l4.997 2.997a1 1 0 0 1 0 1.718l-4.997 2.997A1 1 0 0 1 9 14.996z"/></svg>
-            <span>动画编辑器</span>
-          </button>
-          <!-- 图片编辑器:独立页面(#viewImage),打开 PSD 改文字 / 颜色 / 透明度,
-               见 src/image-page.ts。桌面侧栏与手机底栏都可进入。 -->
-          <button type="button" class="rail-item" data-page="image" title="图片编辑器">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
-            <span>图片编辑器</span>
-          </button>
-          <!-- 音频提取:直接从游戏 pak 里抽 Wwise 音频(.wem)。只在桌面端可用:
-               主进程要读 pak、调 Oodle 解压、再用 vgmstream 解码试听。见 electron/audio/。 -->
-          <button type="button" class="rail-item" data-page="audio" id="navAudio" title="音频提取">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>
-            <span>音频提取</span>
-          </button>
-          <!-- UI 图标提取:从游戏 pak 里解 PaperSprite + BC7 图集裁出透明底 PNG。
-               只在桌面端可用:主进程要读 pak、调 Oodle 解压、再解 BC7。见 electron/icons/。 -->
-          <button type="button" class="rail-item" data-page="icons" id="navIcons" title="图标提取">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
-            <span>图标提取</span>
-          </button>
-          <!-- 日志:应用运行 / 导出 / 更新 / 错误的关键事件。桌面版写入本地日志文件,
-               网页版与手机端只保留本次会话的记录(见 src/logs.ts)。 -->
-          <button type="button" class="rail-item" data-page="logs" id="navLogs" title="日志">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
-            <span>日志</span>
-          </button>
-          <button type="button" class="rail-item" data-page="downloads" id="navDownloads" title="下载列表">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>
-            <span>下载列表</span>
-          </button>
-          <button type="button" class="rail-item" data-page="about" title="关于">
-            <svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-            <span>关于</span>
-          </button>
+          <!-- 导航按钮**不写在这里**:由 src/features/nav.ts 按「核心导航 + 功能注册表」
+               现拼。分组(创作 / 工具 / 系统)也一并生成。
+               新增一个功能 = 新建 src/features/<id>/feature.ts;删掉它,这一格就跟着消失,
+               不需要回来改本文件。 -->
         </div>
         <div class="rail-foot">
           <span class="rail-version" id="railVersion">v1.0.5</span>
@@ -326,10 +290,18 @@
              所以它不会列出点了没反应的东西;只剩一个区块时整条收起。
              为什么是 <select> 而不是一排胶囊:面板只有 272-336px 宽,10 个中文区块名排成胶囊要 3 行,
              吸顶条会吃掉侧栏 12% 的高度(实测),而下拉展开时同样列出全部区块。 -->
-        <label class="side-nav" id="sideNav" hidden>
-          <span class="side-nav-label">跳转到</span>
+        <!-- 区块跳转 + 步进:下拉回答"任意一节一步可达 / 我现在在哪一段",
+             两侧的小按钮回答"下一节 / 上一节"(比重新展开下拉再选少一步)。
+             容器从 <label> 换成 <div role=group>:按钮不能嵌在 label 里,否则点箭头会连带触发下拉。 -->
+        <div class="side-nav" id="sideNav" role="group" aria-label="侧栏区块跳转" hidden>
+          <button type="button" class="side-nav-step" id="sideNavPrev" title="上一个区块" aria-label="上一个区块">
+            <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10.4 2.6 4 8l6.4 5.4z"/></svg>
+          </button>
           <select id="sideNavSelect" data-df-select title="跳到侧栏的某个区块" aria-label="跳转到侧栏区块"></select>
-        </label>
+          <button type="button" class="side-nav-step" id="sideNavNext" title="下一个区块" aria-label="下一个区块">
+            <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5.6 2.6 12 8l-6.4 5.4z"/></svg>
+          </button>
+        </div>
         <h3>动画信息</h3>
         <dl id="infoList"></dl>
         <!-- 动画时长(由注册项的 caps.timing 决定是否显示):时长滑杆把末尾淡出关键帧整体后移,范围 1~10s、步进 0.1s -->
@@ -556,6 +528,7 @@
                 </svg>
               </button>
               <button type="button" class="home-ghost" id="btnGoImage">图片编辑器</button>
+              <button type="button" class="home-ghost" id="btnGoSettings">设置</button>
               <button type="button" class="home-ghost" id="btnGoAbout">关于与更新</button>
             </div>
             <ul class="home-keys" aria-label="常用快捷键">
@@ -810,26 +783,10 @@
       </div>
     </section>
 
-    <!-- 音频提取页:这里只留空容器,页面内容由 src/audio-page.ts 渲染;
-         数据能力来自 electron/audio/ 的主进程接口。 -->
-    <section class="page page-audio" id="viewAudio" hidden aria-labelledby="audioTitle">
-      <div class="audio-host" id="audioMount"></div>
-    </section>
-
-    <!-- UI 图标提取页:同样只留挂载点,页面由 src/icons-page.ts 渲染;
-         数据能力来自 electron/icons/ 的主进程接口(BC7 解码在主进程)。 -->
-    <section class="page page-icons" id="viewIcons" hidden aria-labelledby="iconsTitle">
-      <div class="icons-host" id="iconsMount"></div>
-    </section>
-
-    <!-- 图片编辑器:同样只留挂载点,页面由 src/image-page.ts 在首次进入时搭建
-         (PSD 解析 / 合成在 src/psd-document.ts)。标题 id 也由那段 DOM 提供。 -->
-    <section class="page page-image" id="viewImage" hidden aria-labelledby="imgedTitle">
-      <div class="imged-host" id="imgedMount"></div>
-    </section>
-    </div>
-
-
+        <!-- 功能页的容器(图片编辑器 / 音频提取 / 图标提取 / 设置)不再写在这里:
+         外壳首次进入某个功能时才创建 <section class="page"> 与宿主挂载点,
+         结构来自该功能的 feature.ts(pageClass / hostClass / hostId)。
+         这样删掉一个功能目录,index.html 里不会留下孤儿容器。 -->
 
     <!-- 切换动画时按需下载数据包的加载浮层(实时进度) -->
     <!-- 数据加载浮层:层级 9999(见 style.css),与启动加载层同层,保证盖在所有内容之上 -->

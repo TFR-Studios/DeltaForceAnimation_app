@@ -225,3 +225,45 @@ contextBridge.exposeInMainWorld('dfaeIcons', {
   /** 选择导出目录。返回 { ok, dir } 或 { ok:false, canceled? }。 */
   pickExportDir: () => ipcRenderer.invoke('dfae:icons-pick-export-dir'),
 });
+
+/* ---------------------------------------------------------------------------
+ * 无边框窗口控制(window.dfaeWindow)
+ *
+ * Windows 桌面端是无边框窗口(frame:false,见 main.cjs 的 WINDOW_CHROME),系统标题栏
+ * 没有了,最小化 / 最大化-还原 / 关闭改由页面右上角那三枚按钮发起(见 src/window-frame.ts)。
+ * 这里仍然守住上面那三条红线:逐条具名方法,不暴露 ipcRenderer 本体;只有"窗口自己"这一个
+ * 作用域,拿不到文件系统、命令执行或任意通道。
+ *
+ * macOS 不暴露这个对象:那边保留系统红绿灯(titleBarStyle:'hiddenInset'),页面一旦看到
+ * window.dfaeWindow 就会画出第二套控件,与红绿灯并排两条,很难看。
+ * ------------------------------------------------------------------------- */
+if (process.platform !== 'darwin') {
+  contextBridge.exposeInMainWorld('dfaeWindow', {
+    /** 固定为 true:页面据此判断"要不要接管窗口边框"(另一个条件是 data-ui 不是 mobile)。 */
+    isDesktop: true,
+    /** 最小化到任务栏。单向动作,不需要回值。 */
+    minimize: () => ipcRenderer.send('win:minimize'),
+    /** 最大化 ↔ 还原。当前是哪种状态由主进程判断,页面不用先问再调。 */
+    toggleMaximize: () => ipcRenderer.send('win:toggle-maximize'),
+    /** 关闭窗口(走正常 close 流程:保存窗口尺寸、写日志、关服)。 */
+    close: () => ipcRenderer.send('win:close'),
+    /** 当前是否最大化。页面初始化时问一次,之后靠 onMaximizeChange 的广播。 */
+    isMaximized: () => ipcRenderer.invoke('win:is-maximized'),
+    /** Windows:窗口按钮由系统覆盖层绘制(titleBarOverlay),页面不再自绘三枚按钮。 */
+    nativeControls: process.platform === 'win32',
+    /** 让系统覆盖层的底色 / 符号色跟随应用主题(只传 #RRGGBB)。 */
+    setOverlayStyle: (style) => ipcRenderer.send('win:overlay-style', {
+      color: style && style.color,
+      symbolColor: style && style.symbolColor,
+      height: style && style.height,
+    }),
+    /** 最大化状态变化广播;返回取消订阅函数。 */
+    onMaximizeChange: (handler) => {
+      const listener = (_e, maximized) => {
+        try { handler(!!maximized); } catch { /* 页面自己的异常不该影响主进程 */ }
+      };
+      ipcRenderer.on('win:maximized', listener);
+      return () => ipcRenderer.removeListener('win:maximized', listener);
+    },
+  });
+}
