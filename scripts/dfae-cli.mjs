@@ -25,7 +25,7 @@ import path from 'node:path';
 
 const ROOT = process.cwd();
 /* GitHub 是主仓库;GitCode 现在是普通仓库(不是镜像仓),
- * 代码和发行版都放在同名仓库里,由本工具和 GitHub Actions 双向同步过去。 */
+ * 代码和发行版都放在同名仓库里,全部由本工具从本机推过去(没有云端流水线)。 */
 const GH_REPO = 'TFR-Studios/DeltaForceAnimation_app';
 const GITCODE_REPO = 'TFR-Studios/DeltaForceAnimation_app';
 const GITCODE_URL = 'https://gitcode.com/' + GITCODE_REPO + '.git';
@@ -98,8 +98,8 @@ function ensureGitCodeRemote() {
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /* 推一个 ref 到 GitCode;返回是否成功。
- * GitHub 侧的 mirror-gitcode 工作流可能同时推同一个提交,偶发 ref lock 冲突;
- * 失败后先比较远端/本地 sha,相同就视为成功,否则重试一次。 */
+ * GitCode 的接收钩子偶尔会回报 ref lock 冲突(实际已经更新),所以失败后先比较
+ * 远端/本地 sha,相同就视为成功,否则重试一次。 */
 async function pushGitCode(refspec, force = false) {
   if (!ensureGitCodeRemote()) return false;
   const [localRef, remoteRef] = refspec.includes(':') ? refspec.split(':') : [refspec, refspec];
@@ -218,12 +218,12 @@ async function actionRelease() {
   }
 
   console.log('');
-  console.log(dim('  接下来会自动做这些事:'));
+  console.log(dim('  接下来会自动做这些事(全部在本机完成,没有云端流水线):'));
   console.log(dim('    1. 改三个文件的版本号(package.json / tauri.conf.json / Cargo.toml)'));
   console.log(dim('    2. 按提交记录起草发布说明'));
-  console.log(dim('    3. 提交 + 推送 + 打标签 + 推标签(标签一推,GitHub Actions 就开始打包)'));
-  console.log(dim('    4. 本地同时打包(Windows 安装包 + 安卓 APK,约 8-10 分钟)'));
-  console.log(dim('    5. 把本地包直接传到 GitCode 发行版(本机 10+ MB/s,几十秒)'));
+  console.log(dim('    3. 提交 + 推送 + 打标签 + 推标签(GitHub 与 GitCode 两条远端)'));
+  console.log(dim('    4. 本地打包(Windows 安装包 + 安卓 APK,约 8-10 分钟)'));
+  console.log(dim('    5. 建/更新两处发行版并挂上安装包(GitHub 与 GitCode)'));
   console.log('');
   const go = (await ask('  确认开始?(输入 y 回车开始,直接回车取消): ')).trim().toLowerCase();
   if (go !== 'y') { info('已取消。'); return; }
@@ -259,34 +259,36 @@ async function actionRelease() {
   if (u2.code !== 0) { bad('GitHub 推送失败。修好后重跑本工具,或手动 git push。'); console.log(indent(u2.out)); return; }
   ok('已推送到 GitHub');
   const g2 = await pushGitCode('HEAD:main');
-  if (!g2) warn('GitCode 分支没推上去;云端发布会再补推,但建议修好后再重跑。');
+  if (!g2) warn('GitCode 分支没推上去;可以稍后重跑本工具,或用菜单 1 补推。');
 
-  step('[4/5] 打标签并推送(这一步触发云端打包)');
+  step('[4/5] 打标签并推送');
   const exists = git('rev-parse', '-q', '--verify', 'refs/tags/' + tag).code === 0;
   const t1 = git('tag', '-f', tag);
   if (t1.code !== 0) { bad('打标签失败:'); console.log(indent(t1.out)); return; }
   if (exists) warn('这个标签之前就存在,会用强制更新覆盖远端。');
-  /* 先把标签推到 GitCode,再推 GitHub 触发 CI;这样云端建发行版时 GitCode 上已经有这个标签 */
+  /* 两条远端都要有标签:GitCode 先推(它的发行版直接吃这个标签),GitHub 后推 */
   const gTag = await pushGitCode('refs/tags/' + tag, true);
-  if (!gTag) warn('GitCode 标签没推上去;发布工作流里还会再推一次。');
+  if (!gTag) warn('GitCode 标签没推上去;修好令牌后重跑,或手动 git push gitcode ' + tag);
   const pushArgs = exists ? ['push', '-f', 'origin', tag] : ['push', 'origin', tag];
   const t2 = git(...pushArgs);
   if (t2.code !== 0) { bad('推 GitHub 标签失败。手动重试: git push -f origin ' + tag); console.log(indent(t2.out)); return; }
   ok('标签 ' + tag + ' 已推送到 GitHub + GitCode');
 
   console.log('');
-  info('GitHub 那边已经开工(标签触发 Actions:双端打包 → 建发行版),不用等它。');
+  info('标签已就位。接下来是本机打包 —— 没有云端流水线,包只在这台机器上出。');
 
-  /* [5/5] 本地打包 + 补传 GitCode。
-   * 为什么要本地打:GitHub runner 传到 GitCode 只有几百 KB/s,302 MB 传 40 分钟还会断
-   * (v1.1.0 就是在这里把 Setup 和 APK 弄丢的)。本机传实测 10~19 MB/s,几十秒。
-   * 顺序:先把标签推出去(云端先跑),再本地打 —— 两边并行,总耗时≈本机构建时间。 */
-  step('[5/5] 本地打包并上传到 GitCode');
+  /* [5/5] 本地打包 + 上传两处发行版。
+   * 没有云端流水线:GitHub 的 Release 也由这里建(API 直传附件)。
+   * 为什么坚持本机上传:GitHub runner 传到 GitCode 只有几百 KB/s,302 MB 要 40 分钟还会断
+   * (v1.1.0 就是在这里把 Setup 和 APK 弄丢的);本机实测 10~19 MB/s。 */
+  step('[5/5] 本地打包并上传发行版');
   console.log(dim('  说明:这一步会占用几分钟 CPU,期间不要关闭窗口。'));
+  console.log('');
+  console.log(dim('  只想要安装包、不发布:直接双击 构建应用.bat 就行,不必走本流程。'));
   console.log('');
   const doLocal = (await ask('  现在本地打包并上传?(输入 y 开始,直接回车跳过): ')).trim().toLowerCase();
   if (doLocal !== 'y') {
-    info('已跳过本地打包。GitHub 云端仍会出包;GitCode 缺附件时,以后用菜单 3「上传安装包到 GitCode」补。');
+    info('已跳过打包。之后双击「构建应用.bat」出包,再用菜单 3「上传安装包到 GitCode」补传即可。');
   } else {
     const builds = [
       { name: 'Windows(安装包 + 便携版 + 免安装目录)', cmd: npmCmd(), args: ['run', 'dist'] },
@@ -307,14 +309,21 @@ async function actionRelease() {
     if (!files.length) {
       warn('本地没找到 ' + tag + ' 的安装包,跳过上传。');
     } else {
+      console.log('');
+      console.log(dim('  本次要挂到 ' + tag + ' 的附件:'));
+      for (const f of files) console.log(dim('    · ' + f.name + '  ' + mb(f.size)));
+      console.log('');
+
+      /* GitHub 先建发行版(它是主仓库,更新检查与文档里的下载页都指它),
+       * 再传 GitCode。GitHub 没令牌不影响 GitCode 那一步。 */
+      step('上传到 GitHub 发行版');
+      await pushAssetsToGitHub(tag, files);
+
       const token = process.env.GITCODE_TOKEN || gitCredentialToken();
       if (!token) {
-        warn('没有 GitCode 令牌,跳过上传。设置 GITCODE_TOKEN 或先 git push 一次 GitCode 再重跑菜单 3。');
+        warn('没有 GitCode 令牌,跳过 GitCode。设置 GITCODE_TOKEN 或先 git push 一次 GitCode 再重跑菜单 3。');
       } else {
-        console.log('');
-        console.log(dim('  将上传到 GitCode ' + tag + ':'));
-        for (const f of files) console.log(dim('    · ' + f.name + '  ' + mb(f.size)));
-        console.log('');
+        step('上传到 GitCode 发行版');
         await pushAssetsToGitCode(tag, files, token);
       }
     }
@@ -325,21 +334,20 @@ async function actionRelease() {
   console.log(bold(green('  发布流程完成!')));
   console.log(rule('═'));
   console.log('');
-  console.log('  GitHub 云端(已触发,约 10 分钟):');
-  console.log('    1. 校验版本号是否一致');
-  console.log('    2. Windows + Android 双端打包');
-  console.log('    3. 建 GitHub 发行版并挂上安装包');
-  console.log('    4. 把代码和发行版同步到 GitCode(本地已传过的附件会跳过,绝不删档)');
+  console.log('  这次做的事(全部在本机,没有云端流水线):');
+  console.log('    1. 三处版本号对齐 + 起草发布说明');
+  console.log('    2. 提交、推送、打标签(GitHub + GitCode 两条远端)');
+  console.log('    3. 本地打包(Windows;选了 Android 才有 APK)');
+  console.log('    4. 两处发行版挂上安装包');
   console.log('');
   console.log('  核对两边是否一致: 管理工具 → 4「检查发布状态」');
   console.log('');
-  console.log('  进度: ' + cyan('https://github.com/' + GH_REPO + '/actions'));
-  console.log('  结果: ' + cyan('https://github.com/' + GH_REPO + '/releases'));
-  console.log('        ' + cyan('https://gitcode.com/' + GITCODE_REPO + '/releases'));
+  console.log('  发行版: ' + cyan('https://github.com/' + GH_REPO + '/releases'));
+  console.log('          ' + cyan('https://gitcode.com/' + GITCODE_REPO + '/releases'));
   console.log('');
-  const open = (await ask('  现在打开进度页吗?(输入 y 打开): ')).trim().toLowerCase();
+  const open = (await ask('  现在打开 GitHub 发行版页面吗?(输入 y 打开): ')).trim().toLowerCase();
   if (open === 'y') {
-    spawnSync('cmd', ['/c', 'start', '', 'https://github.com/' + GH_REPO + '/actions'], { stdio: 'ignore' });
+    spawnSync('cmd', ['/c', 'start', '', 'https://github.com/' + GH_REPO + '/releases'], { stdio: 'ignore' });
   }
 }
 
@@ -368,6 +376,96 @@ async function pushAssetsToGitCode(tag, files, token) {
   } finally {
     try { rmSync(tmp, { recursive: true, force: true }); } catch { /* 忽略 */ }
   }
+}
+
+/* ---------- GitHub 发行版:建 Release + 直传附件 ----------
+ * 没有 Actions 之后,GitHub 的发行版也由本机建:
+ *   1) 先按标签找发行版,找不到就用发布说明(或空正文)建一个;
+ *   2) 同名附件已存在且体积一致 → 跳过;体积不一致 → 先删再传(幂等,可反复重跑);
+ *   3) 大文件(约 88MB)一次性读进内存再 POST;Node 20 的 fetch 支持 Buffer 直接当 body。 */
+const GH_API = 'https://api.github.com/repos/' + GH_REPO;
+const GH_UPLOAD = 'https://uploads.github.com/repos/' + GH_REPO;
+
+/* GitHub 令牌来源:环境变量 GITHUB_TOKEN → git 凭据管理器(host=github.com)。
+ * 权限要够建发行版与上传附件(repo / Contents: Read and write)。 */
+function githubToken() {
+  if (process.env.GITHUB_TOKEN) return process.env.GITHUB_TOKEN;
+  try {
+    const r = spawnSync('git', ['credential', 'fill'], {
+      input: 'protocol=https' + NL + 'host=github.com' + NL + NL,
+      encoding: 'utf8',
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    });
+    const m = /password=(.+)/.exec(r.stdout || '');
+    return m ? m[1].trim() : '';
+  } catch { return ''; }
+}
+
+async function ghRequest(url, init = {}) {
+  const token = githubToken();
+  const r = await fetch(url, {
+    ...init,
+    headers: {
+      'User-Agent': 'dfae-cli',
+      Accept: 'application/vnd.github+json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(init.headers || {}),
+    },
+  });
+  const text = await r.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  return { ok: r.ok, status: r.status, data, text };
+}
+
+async function pushAssetsToGitHub(tag, files) {
+  if (!githubToken()) {
+    warn('没有 GitHub 令牌,跳过 GitHub 发行版。');
+    info('设置环境变量 GITHUB_TOKEN(勾 repo 权限),或先 git push 一次让凭据管理器记住,再重跑流程。');
+    return false;
+  }
+  const notes = path.join(ROOT, 'docs', 'RELEASE_NOTES_' + tag + '.md');
+  const body = existsSync(notes) ? readFileSync(notes, 'utf8') : '';
+
+  let rel = await ghRequest(GH_API + '/releases/tags/' + tag);
+  if (rel.status === 404) {
+    step('新建 GitHub 发行版 ' + tag);
+    rel = await ghRequest(GH_API + '/releases', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag_name: tag, name: tag, body, draft: false, prerelease: false }),
+    });
+  }
+  if (!rel.ok || !rel.data || !rel.data.id) {
+    bad('GitHub 发行版不可用:HTTP ' + rel.status);
+    if (rel.text) console.log(indent(rel.text.slice(0, 400)));
+    return false;
+  }
+
+  const releaseId = rel.data.id;
+  const existing = new Map(((rel.data.assets || [])).map((a) => [a.name, a]));
+  for (const f of files) {
+    const old = existing.get(f.name);
+    if (old && old.size === f.size) { info(f.name + ' 已在发行版里,跳过'); continue; }
+    if (old) {
+      step('替换旧附件 ' + f.name);
+      await ghRequest(GH_API + '/releases/assets/' + old.id, { method: 'DELETE' });
+    }
+    step('上传 ' + f.name + ' (' + mb(f.size) + ')');
+    const buf = readFileSync(f.file);
+    const up = await ghRequest(GH_UPLOAD + '/releases/' + releaseId + '/assets?name=' + encodeURIComponent(f.name), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(buf.length) },
+      body: buf,
+    });
+    if (!up.ok) {
+      bad('上传失败:HTTP ' + up.status);
+      if (up.text) console.log(indent(up.text.slice(0, 300)));
+      return false;
+    }
+  }
+  ok('GitHub 发行版已就绪');
+  return true;
 }
 
 /* 找出本地已经打好的安装包 */
@@ -536,8 +634,7 @@ async function actionStatus() {
     if (gcErr === 'HTTP 404') {
       warn('GitCode 上还没有这个发行版(整个版本都缺)。');
       console.log('');
-      info('用菜单 5「从 GitHub 补同步到 GitCode」一键补齐,');
-      info('或在 GitHub Actions 里运行 Sync to GitCode 工作流。');
+      info('用菜单 5「从 GitHub 补同步到 GitCode」一键补齐。');
     } else if (!gcErr && !missing.length) {
       ok('两边的安装包一致。');
     } else if (!gcErr && missing.length) {
@@ -648,7 +745,7 @@ function header() {
 
 const MENU = [
   ['1', '提交代码', '把改动提交并同时推送到 GitHub + GitCode(不含打包)', actionCommit],
-  ['2', '发布新版本', '改版本号 → 起草说明 → 提交 → 打标签(GitHub Actions 同时出包)→ 本地打包直传 GitCode', actionRelease],
+  ['2', '发布新版本', '改版本号 → 起草说明 → 提交 → 打标签 → 本地打包 → 上传两处发行版', actionRelease],
   ['3', '上传安装包到 GitCode', '把本地打好的包补传到某个版本的发行版', actionUpload],
   ['4', '检查发布状态', '对比 GitHub 与 GitCode 两边的安装包', actionStatus],
   ['5', '从 GitHub 补同步到 GitCode', '某个版本只在 GitHub 发过、GitCode 缺安装包时,一键下载并补传', actionSyncGitHub],

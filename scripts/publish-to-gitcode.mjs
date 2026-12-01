@@ -5,7 +5,7 @@
  * 历史注意:GitCode 原来的镜像仓库不允许创建新标签,给新版本建发行版会报
  * “this operation is not allowed because the repository is an image repository”。
  * 那个镜像仓库已经删除;现在的 TFR-Studios/DeltaForceAnimation_app 是普通仓库,
- * 代码由 GitHub Actions / 管理工具推过去,发行版由本脚本创建。
+ * 代码由管理工具(scripts/dfae-cli.mjs)推到两条远端,发行版由本脚本创建。
  *
  * 用法(node ≥ 20):
  *   GITCODE_TOKEN=xxx node scripts/publish-to-gitcode.mjs <tag> <产物目录> [说明文件]
@@ -14,7 +14,7 @@
  * RELEASE_NOTES_FILE 指定(补同步旧版本时很有用)。
  *
  * 幂等:可以反复跑。同名的附件会先删掉再传,发行版说明会就地更新。
- * 退出码非 0 表示确实有附件没同步成功 —— CI 里不要再把它当“可忽略的警告”。
+ * 退出码非 0 表示确实有附件没同步成功 —— 调用方(管理工具)不要再把它当“可忽略的警告”。
  * ========================================================================== */
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -65,7 +65,7 @@ function notesFile() {
 }
 
 /* 大文件上传不要用 fetch:undici 默认 5 分钟收不到响应头就抛 HeadersTimeoutError,
- * 132 MB 的安装包从 GitHub Actions 传到 GitCode 正好会踩到(2026-10-17 的 v1.0.2 补同步就失败在这里)。
+ * 132 MB 的安装包走云端转发正好会踩到(2026-10-17 的 v1.0.2 补同步就失败在这里),所以发行版一律本机直传。
  * Node 的 http/https 客户端默认不设超时,这里只加一个 30 分钟的兜底。 */
 /* 已经传过的附件不重复传:GitCode 的附件列表没有文件大小。
  * 不能用 HEAD(GitCode 对 HEAD 返回 401),改用 Range: bytes=0-0 的 GET,

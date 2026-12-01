@@ -31,7 +31,7 @@
 - [Android 端(Tauri v2)](#android-端tauri-v2)
 - [构建与打包(维护者)](#构建与打包维护者)
 - [自助工具(双击就能用)](#自助工具双击就能用)
-- [发版(打标签 → CI 自动出包)](#发版打标签--ci-自动出包)
+- [发版(本地打包 → 上传发行版)](#发版本地打包--上传发行版)
 - [同步到 GitCode(代码 + 发行版同一个仓库)](#同步到-gitcode代码--发行版同一个仓库)
 - [命令一览](#命令一览)
 - [目录结构](#目录结构)
@@ -377,7 +377,7 @@ release\
 ```text
 src/features/audio/   src/features/icons/     # 前端页面(功能模块)
 electron/audio/       electron/icons/         # 主进程:pak 读取、解码、PNG 编码
-tools/verify-icons.mjs tool/check-icons-parser.mjs tools/fixtures/icons/ …
+tools/verify-icons.mjs tools/check-icons-parser.mjs tools/fixtures/icons/ …
 ```
 
 它们写在 `.gitignore` 里,只存在于维护者本机。由此产生两条行为:
@@ -386,7 +386,6 @@ tools/verify-icons.mjs tool/check-icons-parser.mjs tools/fixtures/icons/ …
 |---|---|
 | 本机 `npm run dist` | 四个目录都在 → 产物里带「音频提取」「图标提取」两格(缺了这两个目录才会少) |
 | 从公开仓库克隆后构建 | 目录不存在 → 应用照常启动,导航轨只是少两格;`electron/main.cjs` 用 `optionalRequire` 加载服务,不会报错 |
-| CI 出包 | 默认同上(不含两格);把这两个模块放进一个私有仓库,再配 secret `DFAE_LOCAL_REPO` + `DFAE_LOCAL_REPO_TOKEN`(只读 PAT),`release.yml` 会先克隆进来再构建(secrets 有 64KB 上限,所以不塞 base64) |
 
 > 想让**自己这台机器**打的包和公开构建一致(去掉这两格),把四个目录移走再 `npm run dist` 即可 ——
 > 构建前跑 `node tools/verify-modularity.mjs` 还能确认"删掉功能目录后入口与页面一起消失、构建照旧通过"。
@@ -425,84 +424,77 @@ export default {
 
 ---
 
-## 发版(打标签 → CI 自动出包)
+## 发版(本地打包 → 上传发行版)
 
-[.github/workflows/release.yml](.github/workflows/release.yml) 已经配好:打一个 `v*` 标签,GitHub 会开两个 runner 分别出包,并自动建 Release 把附件挂上去。
+**没有云端流水线**:`.github/workflows` 已全部删除,打包、建发行版、上传附件都在本机完成。
 
-### 一次性配置(两个 Secret)
+原因很直接:音频提取 / 图标提取是**本机专属模块**(见上一节),源码不进公开仓库,云端跑出来的包
+天然缺这两格;与其在 CI 里做一套秘密注入,不如把出包收回到有完整源码的这台机器上。
 
-| Secret | 内容 |
+两个入口,别混:
+
+| 想干什么 | 用哪个 |
 |---|---|
-| `ANDROID_KEYSTORE_BASE64` | 签名密钥的 base64。在项目根目录跑一行拿到:
-`[Convert]::ToBase64String([IO.File]::ReadAllBytes("src-tauri\gen\android\dfae-release.keystore"))` |
-| `ANDROID_KEYSTORE_PASSWORD` | `src-tauri\gen\android\keystore.properties` 里 `storePassword` 的值 |
+| 只出安装包(最常用) | 双击 **`构建应用.bat`** |
+| 发一个版本(改号 → 提交 → 打标签 → 本地打包 → 上传两处发行版) | 双击 `管理工具.bat` → **2「发布新版本」** |
 
-加到仓库的 `Settings → Secrets and variables → Actions → New repository secret`。
-本地那份 `keystore.properties` 与 `.keystore` **不在仓库里**(`.gitignore` 挡住了),不要提交。
+### `构建应用.bat` 做了什么
+
+1. 检查 Node 与 `package.json`,挑要打什么(1 = 只 Windows,2 = Windows + APK,3 = 只 APK);
+2. **校验版本号**([scripts/check-version.mjs](scripts/check-version.mjs)):三处必须一致;HEAD 正好停在
+   标签上时,标签名去掉 `v` 也必须等于版本号(这一步以前是 CI 的第一道闸,现在在本地跑);
+3. 装依赖(缺 `node_modules` 时)→ `npm run build`(类型检查 + Vite)→ 首次生成图标;
+4. `electron-builder` 出 Windows 三件套;选了 Android 就再出 arm64 release APK;
+5. 清理 `release\` 里旧版本的包。
+
+产物都在 `release\`:
+
+| 附件 | 说明 |
+|---|---|
+| `DeltaForceAnimationEditor-Setup-<版本>.exe` | Windows 一键安装包(**推荐**,有进度条、装完启动 1 秒) |
+| `DeltaForceAnimationEditor-Portable-<版本>.exe` | Windows 便携版单文件(每次启动先解包) |
+| `DeltaForceAnimationEditor-<版本>-x64-win-unpacked.zip` | Windows 免安装版 |
+| `dfae-<版本>-arm64-v8a.apk` | Android release 签名包(约 27 MB) |
+
+### 发布一版(管理工具 → 2「发布新版本」)
+
+它会依次做:
+
+1. 用 [scripts/bump-version.mjs](scripts/bump-version.mjs) 改三处版本号并起草 `docs/RELEASE_NOTES_v<版本>.md`;
+2. 提交、推送(GitHub + GitCode 两条远端);
+3. 打标签并把标签推到两条远端(标签是发行版的锚点,不触发任何流水线);
+4. **本地打包**(等同 `npm run dist`,可选带 Android APK);
+5. **建/更新两处发行版并挂上安装包**:GitHub 走 REST API 直传,GitCode 走
+   [scripts/publish-to-gitcode.mjs](scripts/publish-to-gitcode.mjs)。
+
+> 版本号约定不变:三处一致、标签名 = 版本号、发行说明里的安装包文件名写当前版本。
+> 现在这条约定由 `构建应用.bat` 与发布流程在**本地**拦,不再有云端校验。
+
+GitHub 直传需要一个令牌(建发行版 + 上传附件):
+
+```powershell
+# 方式一:环境变量(fine-grained token,勾 Contents: Read and write)
+set GITHUB_TOKEN=github_pat_xxx
+# 方式二:什么都不配 —— 工具会去 git 凭据管理器取你 git push 用的那份
+```
+
+GitCode 令牌优先取 `GITCODE_TOKEN`,没有就读 git 凭据管理器(平时 push 用的那份),不用手输。
+
+### Android 签名密钥
+
+`src-tauri\gen\android\dfae-release.keystore` 与 `keystore.properties` 都在本机(`.gitignore` 挡着),
+本地打包直接用它,不需要再往仓库塞 Secret。
 
 > ⚠️ **把 keystore 备份到仓库之外**(私有仓库 / 网盘都行)。Android 要求同一个应用的后续版本必须用同一把密钥签名 ——
 > 密钥丢了,老用户就只能卸载重装才能升级。
 
-### 发一版
-
-版本号散在三个文件里,标签名又必须等于版本号 —— 这些约定都收进了 [scripts/bump-version.mjs](scripts/bump-version.mjs):
+### 发版前的手工自检(可选)
 
 ```powershell
-# 一条命令:改三个文件的版本号 + 按提交记录起草发布说明
-node scripts/bump-version.mjs patch --notes     # 1.0.1 → 1.0.2
+node scripts/check-version.mjs        # 三处版本号 + 标签 + 发行说明里的文件名
+npm run app:smoke                     # 产物能不能跑起来(报告在 release\smoke)
+node tools/verify-modularity.mjs      # 删掉功能目录后入口消失、构建仍通过
 ```
-
-| 参数 | 作用 |
-|---|---|
-| `patch` / `minor` / `major` | 自动升版本号 |
-| `x.y.z` | 直接指定版本号 |
-| `--notes` | 顺便按提交记录起草 `docs/RELEASE_NOTES_v<版本>.md` |
-| `--notes-only` | 只起草发布说明,不动版本号 |
-| `--write` | 说明文件已存在时也覆盖(默认保留你手改过的内容) |
-| `--dry-run` | 只预览,不写文件 |
-
-它会改好 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`(只动 `[package]` 段,不碰依赖),
-并按标签名写好发布说明文件。**起草完记得手改成给用户看的话**。
-
-然后照常提交并推标签:
-
-```powershell
-git add -A
-git commit -m "chore: v1.0.2"
-git push
-git tag v1.0.2
-git push origin v1.0.2
-```
-
-> 想手动改版本号也没问题,但流水线会校验:**三处版本号必须一致,且标签名去掉 `v` 之后必须等于它们**。
-
-> **流水线的第一道闸就是校验版本号**([scripts/check-version.mjs](scripts/check-version.mjs)):
-> 三处版本号必须完全一致,而且**标签名去掉 `v` 之后必须等于它们**。
-> 还会检查 `docs/RELEASE_NOTES_v<当前版本>.md` 里的安装包文件名 —— 写了别的版本会直接失败
-> (v1.0.2 的说明曾整段沿用 v1.0.1 的文件名,用户照着下会 404)。
-> `README.md` / `docs/FEATURES.md` 里的旧版本示例只提示、不拦截。
-> 对不上会立刻报错并停止 —— 不会白跑十分钟打包,更不会打出「标签叫 v1.0.2、包名却是 1.0.1」的包。
-> 手动触发(`workflow_dispatch`)时没有标签可比,只校验三处版本号互相一致。
-
-CI 产出四个附件:
-
-| 附件 | 说明 |
-|---|---|
-| `DeltaForceAnimationEditor-Portable-<版本>.exe` | Windows 便携版单文件(约 88 MB,每次启动先解包) |
-| `DeltaForceAnimationEditor-Setup-<版本>.exe` | Windows 一键安装包(约 88 MB,**推荐**,有进度条、装完启动 1 秒) |
-| `DeltaForceAnimationEditor-<版本>-win-unpacked.zip` | Windows 免安装版 |
-| `dfae-<版本>-arm64-v8a.apk` | Android **release 签名包**(约 27 MB,含 `arm64-v8a`) |
-
-不想发 Release、只想出包:到 Actions 页面手动 `Run workflow` —— 手动触发只上传 artifacts,不发 Release。
-
-### 本地出签名包
-
-```powershell
-npm run tauri android build -- --apk -t aarch64
-# 产物:src-tauri\gen\android\app\build\outputs\apk\universal\release\app-universal-release.apk
-```
-
-体积对比:**debug 288 MB → release 26.9 MB**(调试符号与未优化代码去掉之后)。
 
 ---
 
@@ -529,57 +521,40 @@ GitHub 的 Release 由打标签自动完成,但 **GitCode 的安装包默认在�
 - 手机上要用的话,APK 会自动改名成 `dfae-<版本>-arm64-v8a.apk`(gradle 产物名不适合直接发布);
 - 实测 11~19 MB/s,四个包半分钟。
 
-### 代码:GitHub → GitCode
+### 代码:GitHub → GitCode(本机推送)
 
-GitCode 不再用「Pull 镜像」,因为镜像仓库是只读的,不能建新标签/发行版。
-改成两条推送路径:
+GitCode 不再用「Pull 镜像」,镜像仓库是只读的,不能建新标签/发行版。现在只有一条路径:
 
-1. **GitHub Actions 自动推**:[.github/workflows/mirror-gitcode.yml](.github/workflows/mirror-gitcode.yml)
-   在每次 push `main` 或 `v*` 标签时,把对应提交/标签推到 GitCode;
-2. **本地工具推**:`管理工具.bat` → **1「提交代码」** 会先推 GitHub,再推 GitCode;
-   **2「发布新版本」** 会把分支和标签都推到两边,然后才触发云端打包。
+- `管理工具.bat` → **1「提交代码」**:提交后先推 GitHub,再推 GitCode;
+- `管理工具.bat` → **2「发布新版本」**:分支与标签都推两条远端。
 
 > ⚠️ 不要在 GitCode 项目设置里重新添加 Pull 镜像 —— 镜像仓库会重新变成只读,
 > 发行版又会被 "image repository" 拦住。
 
-### 安装包:由 CI 自动同步
+### 安装包:本机直传两处发行版
 
-[.github/workflows/release.yml](.github/workflows/release.yml) 的 `publish` 作业会:
+发布流程里第 5 步会:
 
-1. 先把代码和标签强制推到 GitCode(保证发行版不会落到旧提交上);
-2. 建 GitHub 发行版并挂附件;
-3. 用 [scripts/publish-to-gitcode.mjs](scripts/publish-to-gitcode.mjs) 把同一批附件传到
+1. 用 GitHub REST API 建/更新该标签的**发行版**,附件直传(`uploads.github.com`);
+2. 用 [scripts/publish-to-gitcode.mjs](scripts/publish-to-gitcode.mjs) 把同一批附件传到
    [GitCode 发行版](https://gitcode.com/TFR-Studios/DeltaForceAnimation_app/releases)。
 
-需要配一个 Secret:
+两处都**幂等**:同名附件体积一致就跳过,不一致先删再传,可以反复重跑。
 
-| Secret | 内容 |
-|---|---|
-| `GITCODE_TOKEN` | GitCode 的私人令牌(GitCode 右上角头像 → 设置 → 访问令牌) |
-
-**没配令牌会让流水线在最后一步失败**(GitHub 发行版仍然会建好,但工作流是红的) ——
-这是故意的:以前缺令牌时只打一条黄色警告就 `exit 0`,于是 **v1.0.2 在 GitHub 上有包、GitCode 一直停在 v1.0.1**,
-而整条流水线看上去还是成功的。
-
-本地也能手动跑(脚本是幂等的:同名附件先删再传,发行版说明就地更新):
-
-```bash
-# 默认目标就是 DeltaForceAnimation_app,不用额外指定
-GITCODE_TOKEN=xxx node scripts/publish-to-gitcode.mjs v1.0.3 release-assets
-```
+为什么不用云端转发:GitHub runner 传到 GitCode 只有几百 KB/s,302 MB 要 40 分钟还会断
+(2026-10-24 发 v1.1.0 时就是这样把 Setup 和 APK 弄丢的)。本机实测 11~19 MB/s。
 
 ### 已经漏掉的版本怎么补
 
-不用重新打包。三种方式任选:
+不用重新打包:
 
-1. **Actions 页面 → Sync to GitCode → Run workflow**,填标签(如 `v1.0.3`)。
-   它会先用仓库里的 `docs/RELEASE_NOTES_v1.0.3.md` 修正 GitHub 发行版说明,再从 GitHub 下载附件传到 GitCode,
-   见 [.github/workflows/sync-gitcode.yml](.github/workflows/sync-gitcode.yml);
-2. **管理工具.bat → 5「从 GitHub 补同步到 GitCode」**(需要本地有 `GITCODE_TOKEN` 或按提示粘贴令牌);
-3. 手工先把附件下到 `release-assets\`,再跑上面的命令。
+1. `管理工具.bat` → **5「从 GitHub 补同步到 GitCode」**(从 GitHub 发行版下载附件再传到 GitCode);
+2. `管理工具.bat` → **3「上传安装包到 GitCode」**(本地还有那一版的包时更快);
+3. 手工:
 
-> [.github/workflows/sync-gitcode.yml](.github/workflows/sync-gitcode.yml) 每天 03:17 UTC 会兜底跑一次,
-> 把最新版本缺失的附件补齐;已存在且大小一致的会跳过。
+```bash
+GITCODE_TOKEN=xxx node scripts/publish-to-gitcode.mjs v1.0.3 release-assets
+```
 
 ### 软件怎么做更新检查
 
@@ -618,7 +593,7 @@ GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/rel
      把改动提交并同时推送到 GitHub + GitCode(不含打包)
 
   2  发布新版本
-     改版本号 → 起草说明 → 提交 → 打标签 → 推送 GitHub + GitCode → 云端自动打包发布
+     改版本号 → 起草说明 → 提交 → 打标签 → 本地打包 → 上传两处发行版
 
   3  上传安装包到 GitCode
      把本地打好的包补传到某个版本的发行版
@@ -642,7 +617,7 @@ GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/rel
 
 ### 「上传安装包到 GitCode」干什么用
 
-正常发版时安装包会自动同步到 GitCode 仓库,这个功能是**补传**用的:
+正常发版时安装包由发布流程直接传到两处发行版,这个功能是**补传**用的:
 比如某个版本当初只在 GitHub 发过、GitCode 上没有包,或者从别处拿到了新的安装包,可以用它手动补齐。
 
 它会:列出本地找到的安装包 → 让你挑 → 问传到哪个版本 → 要 GitCode 令牌 → 上传。
@@ -653,7 +628,7 @@ GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/rel
 
 如果本地没有那一版的安装包(换电脑、清理过 `release\`),用它最省事:
 选版本 → 从 GitHub 发行版下载附件到临时目录 → 调同一个上传脚本传到 GitCode 仓库。
-它和 Actions 里的 **Sync to GitCode** 工作流是同一套逻辑,区别只是一个在本地跑、一个在云端跑。
+它和发布流程第 5 步用的是同一个上传脚本,区别只是「从 GitHub 下载」这一步在前、还是本地产物直接传。
 
 ---
 

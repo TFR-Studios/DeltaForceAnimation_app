@@ -22,14 +22,14 @@ key.properties
 
 # 桌面应用打包产物(免安装目录 / 便携版 exe / 自检输出)
 release/
-# CI / 本地打出来的待发布产物(发完之后就没有用了)
+# 打出来的待发布产物(上传完发行版之后就没有用了)
 /release-assets/
 # 发布自检下载/解包出来的目录(同理:几百 MB 的 exe/zip,不该进仓库)。
 # 之前漏了这条,曾经把一个 391 MB 的未推送提交带进本地历史(2b32297),详见 docs/RELEASE_NOTES_v1.0.5.md。
 /release-assets-check/
 # 注意:build/icon.ico / build/icon.png / build/splash.bmp **要提交**。
 # 它们是打包的输入(不是产物),而且由 npm run icons 生成时需要真的拉起 Electron;
-# CI 的 Windows runner 上没有可用的图形会话,让流水线依赖这一步很脆。
+# 换机器时这一步需要可用的图形会话,所以生成结果要提交,别指望每次重建。
 # splash.bmp 是便携版解包时显示的那张启动图(见 electron/make-icons.mjs 后半段),
 # 换 logo 或改 electron/portable-splash.html 之后再本地跑一次 npm run icons,把这三个文件一起提交即可。
 
@@ -73,8 +73,7 @@ animations/animation_6/images/*.mp4
 #   electron/icons/       主进程:uasset/sprite 解析、图集解码、PNG 编码
 # 因此**只在本地构建**(npm run dist)的程序里带这两个功能;公开克隆里没有,
 # 外壳会自动少一格导航入口(main.cjs 用 optionalRequire 优雅降级)。
-# 想让 CI 也打出带解包功能的安装包:把这四个目录放进一个**私有仓库**,再配两个 secret
-# (DFAE_LOCAL_REPO / DFAE_LOCAL_REPO_TOKEN),release.yml 的「注入本机专属模块」一步会克隆进来。
+# 仓库没有 CI:打包与发布全在本机(构建应用.bat / 管理工具.bat → 2),所以本机产物天然带这两个功能。
 /src/features/audio/
 /src/features/icons/
 /electron/audio/

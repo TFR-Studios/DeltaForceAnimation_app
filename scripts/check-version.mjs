@@ -14,10 +14,14 @@
  *   发行说明里的安装包文件名必须写当前版本。之前 v1.0.2 的说明整段照抄了 v1.0.1,
  *   结果 GitHub 发行版页面上给的下载文件名根本不存在 —— 这类错误现在会直接拦住。
  *
- * 手动跑: GITHUB_REF=refs/tags/v1.0.2 node scripts/check-version.mjs
+ * 手动跑:
+ *   node scripts/check-version.mjs                      只在三处版本号之间比较
+ *   DFAE_TAG=v1.0.2 node scripts/check-version.mjs      额外校验"标签名 = 版本号"
+ * HEAD 正好停在某个标签上时也会自动按该标签校验(不用任何环境变量)。
  * ========================================================================== */
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 
 function fail(lines) {
   console.error('');
@@ -72,18 +76,32 @@ if (existsSync(notesPath)) {
   }
 }
 
-/* 推标签触发时,标签名也要对上 */
-const ref = process.env.GITHUB_REF || '';
-const isTag = ref.startsWith('refs/tags/');
-const tag = isTag ? ref.slice('refs/tags/'.length) : '';
-if (isTag) {
+/* 标签名也要对上。标签从哪来(本地构建没有 CI 的 GITHUB_REF):
+ *   1) DFAE_TAG 环境变量(显式指定,发布脚本可以用);
+ *   2) GITHUB_REF(兼容老习惯 / 万一还有外部流水线);
+ *   3) HEAD 正好停在某个标签上(git describe --tags --exact-match)。 */
+function resolveTag() {
+  const env = process.env.DFAE_TAG || '';
+  if (env) return env.replace(/^v?/, 'v');
+  const ref = process.env.GITHUB_REF || '';
+  if (ref.startsWith('refs/tags/')) return ref.slice('refs/tags/'.length);
+  if (ref.startsWith('refs/')) return '';
+  try {
+    return execFileSync('git', ['describe', '--tags', '--exact-match'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch { return ''; }
+}
+const tag = resolveTag();
+if (tag) {
   const expect = tag.replace(/^v/, '');
   console.log('  标签                       : ' + tag + '  → 期望版本号 ' + expect);
   if (expect !== pkgVersion) {
     mismatch.push('标签 ' + tag + ' 期望版本号 ' + expect + ',但代码里是 ' + pkgVersion + ' —— 把三处版本号改成 ' + expect + ',或者换一个标签');
   }
 } else {
-  console.log('  (手动触发,只校验三处版本号是否互相一致)');
+  console.log('  (HEAD 不在标签上:只校验三处版本号是否互相一致)');
 }
 
 if (mismatch.length) {

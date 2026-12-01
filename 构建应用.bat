@@ -288,12 +288,27 @@ set "TAURIVER="
 for /f "delims=" %%v in ('node -p "require(process.argv[1]).version" "!ROOT!\src-tauri\tauri.conf.json" 2^>nul') do set "TAURIVER=%%v"
 echo.
 echo   Node.js !NODEV!    版本 v!APPVER!
-if not defined TAURIVER goto :ENV_OK
-if "!TAURIVER!"=="!APPVER!" goto :ENV_OK
+if not defined TAURIVER goto :VERSION_GATE
+if "!TAURIVER!"=="!APPVER!" goto :VERSION_GATE
 echo.
 echo   [!] 版本号不一致: package.json = !APPVER!  tauri.conf.json = !TAURIVER!
 echo       Windows 包用 package.json,Android 包用 tauri.conf.json。
 echo       要发版请用「管理工具.bat -> 发布新版本」把两处对齐。
+:VERSION_GATE
+rem  ---------- 版本号闸门(原 GitHub Actions 的第一步,现在在本地跑) ----------
+rem  三处版本号必须一致;HEAD 停在标签上时,标签名去掉 v 也要等于版本号。
+if not exist "scripts\check-version.mjs" goto :ENV_OK
+rem  node 输出 UTF-8:临时切到 65001,读完立刻切回 936(批处理正文是 GBK)
+chcp 65001 >nul 2>&1
+node scripts\check-version.mjs
+call :RC_OF
+chcp 936 >nul 2>&1
+if "!RC!"=="0" goto :ENV_OK
+echo.
+echo   [X] 版本号校验没通过(清单在这上面)
+echo       三处一起改:  node scripts\bump-version.mjs patch
+set "RC=1"
+goto :EOF
 :ENV_OK
 set "RC=0"
 goto :EOF

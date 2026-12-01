@@ -4,7 +4,7 @@
 - 纯静态前端(Vite 7 + TypeScript 5.8 + lottie-web,无后端、无框架),把 10 套游戏 Lottie 动画变成可改文案 / 颜色族 / 图标 / 时长 / 不透明度并导出 MP4 或透明 AVI 的工具。
 - 同一份产物里还有第二个编辑器「图片编辑器」:编辑应用内置的结算图 PSD(pictures/settlement),改文字图层的内容 / 颜色 / 透明度,从 190 张名片素材里选一张,支持等比 / 自由 / 四角透视三种缩放方式,导出 PNG(桌面与手机壳按平台落盘)。
 - 同一份 `dist/` 套两层壳:Windows 用 Electron 31.7.7(主推发布形态),Android 用 Tauri v2 + 系统 WebView;平台差异只在编译期 cfg、`src/mobile.ts` 与落盘路径。
-- 版本真源是 `package.json`,但发版时 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处必须一致,且 tag `vX.Y.Z` 必须等于它(`scripts/check-version.mjs`,CI 第一道闸)。
+- 版本真源是 `package.json`,但发版时 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处必须一致,且 tag `vX.Y.Z` 必须等于它(`scripts/check-version.mjs`,由 `构建应用.bat` 在本地当闸门跑)。
 - 编辑结果不落盘:只有"最近使用的动画"记在 localStorage,刷新即还原。
 - 功能是**模块化**的:一个功能 = `src/features/<id>/` 一个目录,`feature.ts` 是唯一入口(声明导航位置 + 懒加载)。
   导航轨、页面容器、路由全部由 `src/features/registry.ts` 扫描目录生成,外壳不认识任何具体功能;
@@ -62,7 +62,7 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - 写发版说明、核对安装包文件名 -> [docs/RELEASE_NOTES_v1.1.4.md](docs/RELEASE_NOTES_v1.1.4.md)(最新一版的格式与产物命名)
 
 ## Commands
-- Node ≥ 20(仓库 `.nvmrc` = 22);首次 `npm install`,CI 用 `npm ci`。
+- Node ≥ 20(仓库 `.nvmrc` = 22);首次 `npm install`(仓库没有 CI,不需要 `npm ci`)。
 - `npm run build` = `tsc && vite build`(类型检查 + 产物);只做类型检查用 `npx tsc --noEmit`。
 - `npm run app:dev` 开发模式(vite dev server + Electron,HMR);`npm run dev` 只起浏览器版(固定 5173,占用时顺延)。
 - `npm run app` 重新构建并启动;`npm run app:start` 直接启动,要求 `dist/` 已存在(不重建)。
@@ -73,7 +73,11 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - 图标:`npm run icons`(需拉起 Electron,重生成 build/ 三件套);`npm run icons:app` 为另一套应用图标流程。
 - Android 调试包:`npm run tauri android build -- --debug --apk -t aarch64`(需 NDK r25、SDK 37、JDK 17/21,Rust target aarch64-linux-android;**项目路径不能带空格**)。
 - Rust 纯逻辑测试:`cd src-tauri && cargo test`;单个用 `cargo test release_never_uses_configured_dev_url`。
-- 发版:`node scripts/bump-version.mjs patch --notes` -> 提交 -> `git tag vX.Y.Z` -> 推 tag。CI:`release.yml` 依次 verify → windows/android → 建 Release 并推 GitCode;`mirror-gitcode.yml` 把 main 与标签镜像到 GitCode 普通仓库,`sync-gitcode.yml` 手动补传某个版本的发行版附件。
+- 发版(全部在本机,没有云端流水线):双击 `构建应用.bat` 只出包;要完整发布走 `管理工具.bat` → 2「发布新版本」
+  (= `node scripts/dfae-cli.mjs release`:改三处版本号并起草说明 → 提交 → 推 GitHub + GitCode → 打标签推两处 →
+  本地打包 → 用 GitHub API 建发行版并直传附件,再用 `scripts/publish-to-gitcode.mjs` 直传 GitCode)。
+- 版本闸门:`node scripts/check-version.mjs`(三处版本号一致;HEAD 在标签上时标签名=版本号;发行说明里的包名对版本)。
+  `构建应用.bat` 与发布流程都会跑它 —— 以前这是 CI 的第一步,现在只有本地这一道。
 
 ### 常驻回归
 前置:先 `npm run dev`(默认连 5173),脚本用 puppeteer-core 找本机 Chrome / Edge;每个脚本打印 PASS/FAIL,失败退出码 1,多数支持 `--url` 指向别的端口。
@@ -130,7 +134,7 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - 图片编辑器不要再加"打开本地 PSD / 导出 PSD"入口:需求就是编辑内置结算图并导出 PNG;加回来会重新引入 PSD 写回与烘焙的复杂度。
 - 背景图与示例 PSD 都放 `pictures/settlement/`(背景在 `backgrounds/`),名片在 `pictures/cards/`,走 `?url` / `import.meta.glob` 由 Vite 输出。运行时拉 GitCode 的唯一例外是名片原图(`card-remote.ts`,用户明确要求在线取图):manifest + 缩略图仍必须打包兜底,其余素材不要依赖外网。
 - `build/icon.ico` / `icon.png` / `splash.bmp` 是打包输入,必须提交;splash 固定 460×272,与 `electron/portable-splash.html` 改一边必须同步另一边。
-- 版本号三处一起改,优先用 `scripts/bump-version.mjs`;发版说明写在 `docs/RELEASE_NOTES_v<版本>.md`,其中的安装包文件名必须匹配当前版本(CI 会校验)。
+- 版本号三处一起改,优先用 `scripts/bump-version.mjs`;发版说明写在 `docs/RELEASE_NOTES_v<版本>.md`,其中的安装包文件名必须匹配当前版本(`check-version.mjs` 会拦)。
 - 图片编辑器的页面 DOM 由 `image-page.ts` 在首次进入时生成(原生 `<button>`,不经过 `ui-upgrade` 的 Fluent 升级),样式全部收在 `image-page.css` 的 `.imged` 前缀下。
 - 新增功能只改 `src/features/<id>/feature.ts`(id / title / group / order / icon / platform / load),不要往
   `start-screen.ts` 或 `index.html` 里加 if 或写死容器;导航与路由都从注册表生成。
@@ -153,7 +157,7 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - MediaRecorder 产出的 WebM 天生没有 Duration,落盘前必须补(否则安卓相册显示 0:00);AVI 的 H.264 关键帧要重放 SPS/PPS,否则 seek 后报参数错误 / 花屏。
 - 没有 H.264 时 MP4 会走 VP9 离线编码或降级成实时录制,后者落盘扩展名是 `.webm` —— 属预期,不是文件名 bug。
 - 改字动画的强制光栅化在手机上实测约 245ms/帧(3.95s 动画被拉成 58s);不要删掉导出前的 Canvas 探测而重新"一律光栅化"。
-- `tools/verify-mobile-export.mjs` 的 TMP 是硬编码绝对路径(`I:/Delta Force custom animation/tools/.mobile-test`),换机器/CI 前先改它,否则产物会写到别处。
+- `tools/verify-mobile-export.mjs` 的 TMP 是硬编码绝对路径(`I:/Delta Force custom animation/tools/.mobile-test`),换机器前先改它,否则产物会写到别处。
 - `tools/verify-devlog.mjs` 默认连 5174(其余脚本 5173),跑之前用 `--url http://127.0.0.1:5173/` 覆盖。
 - 公开克隆里没有 `electron/audio`、`electron/icons`、`src/features/{audio,icons}`:别在公共代码里 require / import
   它们,也别把 `optionalRequire` 改回 `require`(缺目录会在启动阶段直接抛 MODULE_NOT_FOUND)。

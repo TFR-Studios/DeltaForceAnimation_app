@@ -34,7 +34,7 @@ echo    三角洲行动动画编辑器  ·  管理工具
 echo    版本 v!APPVER!    Node.js !NODEV!
 echo !THIN!
 echo    1  提交代码              改完东西,一键提交并推到 GitHub + GitCode
-echo    2  发布新版本            改版本号 → 提交 → 打标签 → 双端出包
+echo    2  发布新版本            改版本号 → 提交 → 打标签 → 本地打包 → 上传两处发行版
 echo    3  上传安装包到 GitCode   本地已打好的包,补传到某个版本的发行版
 echo    4  检查发布状态          对比 GitHub 与 GitCode 两边的安装包是否一致
 echo    5  从 GitHub 补同步      某个版本只在 GitHub 发过时,一键补齐 GitCode
