@@ -9,9 +9,12 @@
  *   如果升级发生在它之后(之前那版就是这样),那些监听会绑在已经被换掉的旧 <button>
  *   上,点击从此静默失效 —— 界面看着完全正常,按钮就是不响应。
  *
- * 实现方式:顶层 await customElements.whenDefined(...)。
- *   main.ts 静态 import 本模块,所以模块图的求值顺序是「本模块(含 await)→ main.ts」,
- *   升级一定跑在 main.ts 取元素、绑事件之前,不需要把 main.ts 改成异步启动。
+ * 实现方式:本模块只负责"注册(import 的 define.js)"与"把骨架控件换掉"两件事,
+ *   **不写顶层 await** —— 顶层 await 会把入口 chunk 的语法下限抬到 Chromium 89,
+ *   而安卓系统 WebView 长期停在 74~86(vivo S5 / Y9s / Y31s 实测),整包会 SyntaxError:
+ *   加载层停住、界面点不动、桌面布局压进手机屏。
+ *   顺序仍由本模块保证:main.ts 的整个模块体被包进 boot(),由这里导出的 fluentReady
+ *   兑现后再调用 —— 升级一定发生在 main.ts 取元素、绑事件之前。
  *
  * 只升级骨架(首屏就存在的)控件:运行期由 main.ts 生成的动态行(下载列表、预设、
  * 图标列表...)保持原生 <button> —— 它们是"列表项/小动作",不是产品级控件,
@@ -21,6 +24,55 @@ import '@fluentui/web-components/button/define.js';
 import '@fluentui/web-components/toggle-button/define.js';
 import '@fluentui/web-components/switch/define.js';
 
+/** Fluent 自定义元素"注册完成"的信号(注册是异步的:FASTElement.define 内部要装配模板/样式)。
+ *  4s 上限:组件库自己出问题时,主界面不该被一起拖住 —— 到点就按"已注册的先用"继续。
+ *  ⚠ 这里**不**用顶层 await:顶层 await 会把入口 chunk 的语法下限抬到 Chromium 89,
+ *  更旧的安卓 WebView 会整包 SyntaxError(加载层停住、界面点不动)。等它的地方是
+ *  main.ts 末尾的 boot() 调度 —— 模块体被包在函数里,由本 Promise 兑现后再执行。 */
+export const fluentReady: Promise<void> = Promise.race([
+  Promise.all([
+    customElements.whenDefined('fluent-button'),
+    customElements.whenDefined('fluent-toggle-button'),
+    customElements.whenDefined('fluent-switch'),
+  ]).then(() => undefined),
+  new Promise<void>((resolve) => { window.setTimeout(resolve, 4000); }),
+]).catch((err: unknown) => {
+  console.warn('[UI] Fluent 组件注册失败,控件退回原生外观:', err);
+});
+
+/* ============================================================================
+ * 能力门槛:这个内核到底能不能装这套组件库
+ * ---------------------------------------------------------------------------
+ * @fluentui/web-components 3.x 把控件状态写成 CSS 自定义状态(:state()),
+ * 判据是 CSS.supports('selector(:state(g))')(Chromium 90+)。不支持时它退回
+ *   elementInternals.shadowRoot.host.toggleAttribute('state--xxx')
+ * 而 ElementInternals.shadowRoot 是 Chromium 88 才有的 —— 在 83 上它是 undefined:
+ *   TypeError: Cannot read property 'host' of undefined
+ * 抛点不在"用户点了什么",而在**控件被构造的那一刻**(第一个 <fluent-switch> 写 checked
+ * 就触发),所以整条启动链 upgradeSwitches → upgradeButtons → boot 当场断在第一步:
+ * 用户看到的就是加载层 + 「启动失败:...」面板,界面从未出现。
+ * 实测:vivo V1932A / Android 10 / Chromium 83(用户反馈),本地用「CSS.supports 对
+ * :state() 返回 false + ElementInternals.shadowRoot = undefined」在桌面 Chrome 上可以
+ * 1:1 复现同一条报错(见 tools/.tmp-repro-host.mjs)。
+ *
+ * 所以这里先问一句"能不能装":不能就**整套**保持原生控件 —— 这条降级路径本来就在
+ * (customElements.get() 拿不到 tag 时就是原生按钮 / 勾选框),不是新加的分支。
+ * 门槛取 CSS :state() 而不是 ElementInternals.shadowRoot:88/89 有后者的 getter,
+ * 但那时宿主还没 attachShadow,拿到 null 一样抛('host' of null);只有 :state() 是安全区。
+ * ========================================================================== */
+export const FLUENT_STATES_OK: boolean = (() => {
+  try {
+    if (typeof CSS === 'undefined' || typeof CSS.supports !== 'function') return false;
+    return !!CSS.supports('selector(:state(g))');
+  } catch {
+    return false;
+  }
+})();
+
+if (!FLUENT_STATES_OK) {
+  console.info('[UI] 当前内核不支持 CSS :state(),控件保持原生外观(功能不受影响)');
+}
+
 /** <fluent-switch> / <fluent-toggle-button> 与原生 input 的公共属性面。 */
 type FluentToggleLike = HTMLElement & {
   checked?: boolean;
@@ -28,14 +80,6 @@ type FluentToggleLike = HTMLElement & {
   toggleChecked?: (force?: boolean) => void;
 };
 
-/** Fluent 自定义元素是否可用。注册失败(极旧内核)不阻塞启动:控件退回原生外观。 */
-const fluentReady: Promise<void> = Promise.all([
-  customElements.whenDefined('fluent-button'),
-  customElements.whenDefined('fluent-toggle-button'),
-  customElements.whenDefined('fluent-switch'),
-]).then(() => undefined).catch((err: unknown) => {
-  console.warn('[UI] Fluent 组件注册失败,控件退回原生外观:', err);
-});
 
 /** 原生 <button> → Fluent 按钮。
  *  只改标签名:id / class / 子节点 / 行内样式 / 其它属性原样搬运,
@@ -48,6 +92,7 @@ const fluentReady: Promise<void> = Promise.all([
  *  三种按钮保持原生:data-df-native 标记的(如画廊里"整张卡片就是点击面"的 .ap-card-pick)、
  *  已经在 <fluent-*> 里的、以及标签名没被注册的(极旧内核)。 */
 export function upgradeButtons(root: ParentNode = document): void {
+  if (!FLUENT_STATES_OK) return; // 旧内核:保持原生按钮(见文件上方门槛注释)
   const list = Array.from(root.querySelectorAll<HTMLButtonElement>('button:not([data-df-native])'));
   for (const btn of list) {
     if (btn.closest('fluent-button, fluent-toggle-button, fluent-anchor-button')) continue;
@@ -68,6 +113,7 @@ export function upgradeButtons(root: ParentNode = document): void {
  *  表单型勾选(如下载列表的"每次询问保存位置")保持勾选框语义。
  *  id 与 checked 原样搬运,main.ts 里读 .checked / 监听 change 的代码一行不用改。 */
 export function upgradeSwitches(root: ParentNode = document): void {
+  if (!FLUENT_STATES_OK) return; // 旧内核:保持原生勾选框(见文件上方门槛注释)
   const list = Array.from(root.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-df-switch]'));
   for (const input of list) {
     const sw = document.createElement('fluent-switch') as FluentToggleLike;
@@ -100,10 +146,7 @@ function bindSwitchLabelFallback(sw: FluentToggleLike): void {
   });
 }
 
-/* 首屏升级:main.ts 的模块体在下面的 await 之后才会执行。 */
-await fluentReady;
-upgradeSwitches();
-upgradeButtons();
+
 
 /* ============================================================================
  * 原生 <select> → 自绘下拉

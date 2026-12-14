@@ -183,11 +183,13 @@ contextBridge.exposeInMainWorld('dfaeAudio', {
 });
 
 /* ---------------------------------------------------------------------------
- * UI 图标提取(window.dfaeIcons)
+ * 图片提取(window.dfaeIcons,含 UI 图标)
  *
- * 从游戏 pak 里按名字提取 UI 图标(PaperSprite -> BC7 图集裁剪 -> 透明底 PNG)。
+ * 从游戏 pak 里按名字提取 UI 图标(PaperSprite -> BC7 图集裁剪 -> 透明底 PNG),
+ * 以及 /Content/ 下的独立图片(Texture2D -> 整张 mip 解码 -> 缩略图 / 原图 PNG)。
  * 磁盘动作全在主进程(见 electron/icons/),这里只暴露具名方法,红线与 dfaeAudio
- * 一致:页面传的是图标 id / 查询条件 / 染色键,不是文件路径。
+ * 一致:页面传的是条目 id / 查询条件 / 染色键,不是文件路径。
+ * 兼容红线:下面每一个方法名都是前端契约的一部分,只能加不能改名/删除。
  * ------------------------------------------------------------------------- */
 contextBridge.exposeInMainWorld('dfaeIcons', {
   /** 固定为 true:页面据此判断图标提取页是否运行在桌面端。 */
@@ -200,9 +202,12 @@ contextBridge.exposeInMainWorld('dfaeIcons', {
   pickGameDir: () => ipcRenderer.invoke('dfae:icons-pick-dir'),
   /** 直接设置一个目录(与音频提取共用同一份设置)。 */
   setGameDir: (dir) => ipcRenderer.invoke('dfae:icons-set-dir', String(dir == null ? '' : dir)),
-  /** 索引状态。返回 { ready, count, builtAt, stale, building, gameDir }。 */
+  /**
+   * 索引状态。返回 { ready, count, kindCounts:{icon,image,texture,all}, version, imageScan,
+   * imagesIndexed, needsRebuild, builtAt, stale, building, gameDir }。
+   */
   getIndexState: () => ipcRenderer.invoke('dfae:icons-index-state'),
-  /** 重建索引(后台线程,进度走 onIndexProgress)。返回 { ok, count, stats } 或 { ok:false, error }。 */
+  /** 重建索引(后台线程,进度走 onIndexProgress)。返回 { ok, count, kindCounts, stats } 或 { ok:false, error }。 */
   buildIndex: () => ipcRenderer.invoke('dfae:icons-build-index'),
   /** 索引进度订阅;返回取消订阅函数。 */
   onIndexProgress: (handler) => {
@@ -212,14 +217,33 @@ contextBridge.exposeInMainWorld('dfaeIcons', {
     ipcRenderer.on('dfae:icons-progress', listener);
     return () => ipcRenderer.removeListener('dfae:icons-progress', listener);
   },
-  /** 分页查询。opts = { query?, cat?, offset?, limit? }（cat = 按名称的分类），返回 { total, items }。 */
+  /**
+   * 分页查询(模糊搜索)。opts = { query?, cat?, kind?, offset?, limit? }:
+   *   kind = 'all' | 'icon' | 'image' | 'texture'(缺省 all);cat = 粗分组 key;limit 上限 600。
+   * 返回 { total, items },条目带 kind:'icon'|'image'|'texture'
+   * (图标另有 uv/dim/group/atlas,图片与贴图有 dir/w/h/format/mips)。
+   */
   search: (opts) => ipcRenderer.invoke('dfae:icons-search', opts || {}),
-  /** 名称分类清单(含每类条数),返回 { items: [{ key, label, count }] }。 */
+  /**
+   * 分类清单。返回 { items: [{ key, label, count, iconCount, imageCount }],
+   *                      byKind: { icon: [...], image: [...] },
+   *                      kindCounts: { icon, image, texture, all } }。
+   */
   getCategories: () => ipcRenderer.invoke('dfae:icons-categories'),
-  /** 预览/渲染:opts = { id, tint? }。返回 { ok, data: Uint8Array(PNG), width, height }。 */
+  /**
+   * 预览/渲染:opts = { id, tint? }。按条目 kind 自动分派(图标染色裁剪 / 图片缩略图):
+   *   图标 -> { ok, kind:'icon', data: Uint8Array(PNG), width, height }
+   *   图片/贴图 -> { ok, kind:'image'|'texture', data: Uint8Array(PNG 缩略图,最长边 256), width, height,
+   *             format, mipLevel, originalWidth, originalHeight }
+   */
   preview: (opts) => ipcRenderer.invoke('dfae:icons-preview', opts || {}),
-  /** 批量导出 PNG。opts = { ids: string[], tint?: string }。 */
+  /** 批量导出图标 PNG(兼容入口,等价于 exportItems({ ...opts, kind:'icon' }))。 */
   exportIcons: (opts) => ipcRenderer.invoke('dfae:icons-export', opts || {}),
+  /**
+   * 批量导出 PNG(图标 / 图片 / 贴图 / 混合)。opts = { ids: string[], tint?: string, kind?: 'icon'|'image'|'texture'|'all' }。
+   * 返回 { ok, saved, failed, outDir, tint, errors: string[] }。图片不染色,导出解 ≤2048 边长的 mip。
+   */
+  exportItems: (opts) => ipcRenderer.invoke('dfae:icons-export-items', opts || {}),
   /** 当前导出目录。返回 { dir }。 */
   getExportDir: () => ipcRenderer.invoke('dfae:icons-export-dir'),
   /** 选择导出目录。返回 { ok, dir } 或 { ok:false, canceled? }。 */

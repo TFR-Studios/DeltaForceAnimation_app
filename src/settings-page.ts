@@ -5,8 +5,13 @@
  * 收拢到一处,并且**每一项都真的接在正在运行的东西上**:
  *   · 导出四项 -> src/prefs.ts 的 dfae.settings.v1(main.ts 启动与导出时读同一份);
  *   · 主题     -> src/ui-theme.ts(与顶栏那枚开关是同一个状态);
- *   · 侧边栏   -> src/prefs.ts 的 dfae.ui.rail.v1 + applyRailExpanded(立刻作用在当前界面);
- *   · 启动检查更新 -> dfae.ui.autoUpdate.v1(与「关于」页同一个键);
+ *   · 侧边栏   -> src/prefs.ts 的 dfae.ui.rail.default.v1,**只表示「下次启动时」**;
+ *                 手动折叠写的是运行时键 dfae.ui.rail.v1,不会再翻转这个开关(bug 修复见 prefs.ts);
+ *   · 底栏展开 -> 同一个位置在手机上换成「底栏默认展开」(dfae.ui.mobileNav.default.v1):
+ *                 手机没有侧边栏,收起来的是底栏胶囊;模型完全一致,只决定下次启动时,
+ *                 手动收起写的是 dfae.ui.mobileNav.v1,拨开关会经 onSettingsChange 立刻换形态;
+ *   · 启动检查更新 -> dfae.ui.autoUpdate.v1(外壳启动时读同一个键);
+ *   · 检查更新 / 版本 / 设备信息 / 保存目录 -> 「关于与更新」卡片(原「关于」页已并入这里);
  *   · 询问保存位置 -> window.dfaeDownloads(主进程存,页面只负责读写);
  *   · 日志目录 -> window.dfaeLogs。
  *
@@ -16,8 +21,8 @@
  *      骨架,动态节点不会被换成 Fluent 组件,这一点见该文件注释;
  *   2. 所有样式收在 settings-page.css 的 .settings-page 作用域下,颜色只取 style.css 的令牌,
  *      控件高度只用 36 / 32 / 26 三档(窄屏按触屏下限抬到 40);
- *   3. 不反向 import main.ts / start-screen.ts(会成环)。要跳「关于」页只派发
- *      dfae:navigate 事件,由外壳决定怎么切页。
+ *   3. 不反向 import main.ts / start-screen.ts(会成环)。与外壳只通过事件协作:
+ *      dfae:update-found(发现新版本,外壳据此决定要不要弹全屏提示 / 应用内下载安装)。
  *
  * 可重复调用:initSettingsPage(host) 会先销毁上一份实例(退订、断开观察器、清定时器),
  * 再清空宿主重绘 —— 和 audio-page / icons-page / image-page 的入口约定一致。
@@ -35,6 +40,9 @@ import {
   type ExportThreadsPref,
 } from './prefs';
 import { describeConcurrency, resolveExportConcurrency } from './export-threads';
+/* 检查更新的解析与版本比较仍归 update-check.ts:GitCode 优先、失败退 GitHub,
+ * 桌面端由主进程代发请求。这一页只负责"点一下、把结果画出来"。 */
+import { checkForUpdate, type Platform } from './update-check';
 /* 动态页里的 <select> 不会被首屏 ui-upgrade 扫到,这里自己升级(原生元素仍是数据源)。 */
 import { upgradeSelects } from './ui-upgrade';
 import { applyTheme, currentTheme, type DfTheme } from './ui-theme';
@@ -54,12 +62,16 @@ type DesktopInfo = {
   packaged?: boolean;
   /** 只有 Tauri 版有:tauri / tauri-android。Electron 版没有这个字段。 */
   shell?: string;
+  /** 导出成片的落点(设置页的「保存目录」行;手机 / 网页没有) */
+  exportDir?: string;
 };
 
 type DesktopBridge = {
   isDesktop?: boolean;
   platform?: string;
   getInfo?: () => Promise<DesktopInfo>;
+  /** 用系统浏览器打开外链(设置页不直接改 location) */
+  openExternal?: (url: string) => Promise<unknown>;
 };
 
 /** 下载/历史桥。只有 Electron 与 Tauri 壳里存在;网页版没有。 */
@@ -67,6 +79,8 @@ type DownloadsBridge = {
   isDesktop?: boolean;
   getPromptOnSave?: () => Promise<boolean>;
   setPromptOnSave?: (on: boolean) => Promise<unknown>;
+  /** reveal('') = 打开导出目录本身(与外壳的 openExportDir 同一条 IPC) */
+  reveal?: (id?: string) => Promise<boolean | void>;
 };
 
 /** 日志桥。reveal 只是在资源管理器里打开日志目录;info 给目录与文件信息。 */
@@ -88,6 +102,32 @@ const win = window as unknown as WinExtras;
 /** 手机那套 UI:手机壳注入 __DFAE_MOBILE__,mobile.ts 另外会写 <html data-ui="mobile">。 */
 function isMobileShell(): boolean {
   return win.__DFAE_MOBILE__ === true || document.documentElement.dataset.ui === 'mobile';
+}
+
+/** 界面上写哪一档渠道:判定必须**移动端优先**。安卓 APK 里同样挂着 window.dfaeDesktop,
+ *  只看它会把手机写成「桌面版」,更新检查还会去挑 Setup.exe(原关于页踩过这个坑)。 */
+function channelLabel(): string {
+  if (isMobileShell()) return '手机版';
+  const desktop = win.dfaeDesktop;
+  return desktop && desktop.isDesktop === true ? '桌面版' : '网页版';
+}
+
+/** 更新检查要按平台挑安装包:手机取 APK、桌面取 Setup.exe、网页只给发行版页面。 */
+function platformKind(): Platform {
+  if (isMobileShell()) return 'android';
+  const desktop = win.dfaeDesktop;
+  return desktop && desktop.isDesktop === true ? 'windows' : 'web';
+}
+
+/** 状态行 / 提示里的动态文本一律先转义:版本号来自远端响应,不能当 HTML 直接拼。 */
+function esc(s: string): string {
+  return String(s).replace(/[&<>"']/g, (c) =>
+    c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;');
+}
+
+function errText(e: unknown): string {
+  if (e instanceof Error) return e.message || e.name;
+  return String(e || '未知错误');
 }
 
 /* ---------------------------------------------------------------------------
@@ -287,7 +327,7 @@ const SHELL = [
   '  <div class="page-scroll">',
   '    <header class="page-head">',
   '      <h1 class="page-title" id="settingsTitle">设置</h1>',
-  '      <p class="page-sub">导出、外观、更新与诊断都在这一页;改完立刻生效,不用重启</p>',
+  '      <p class="page-sub" data-role="pageSub">导出、外观、关于与更新都在这一页;除「侧边栏默认展开」外都是改完即生效</p>',
   '    </header>',
 
   /* ---------- 1. 导出 ---------- */
@@ -334,20 +374,15 @@ const SHELL = [
   '        <div class="settings-ctl" data-role="themeCtl"></div>',
   '      </div>',
   '      <div class="settings-row">',
-  '        <span class="settings-label">侧边栏默认展开</span>',
-  '        <span class="settings-desc">下次打开应用时侧栏是否已经展开;改了马上生效</span>',
+  '        <span class="settings-label" data-role="railLabel">侧边栏默认展开</span>',
+  '        <span class="settings-desc" data-role="railDesc">只决定下次启动时侧栏是否已经展开;平时手动收起 / 展开不改变这一项</span>',
   '        <div class="settings-ctl" data-role="railCtl"></div>',
   '      </div>',
   '    </section>',
 
-  /* ---------- 3. 更新与下载 ---------- */
-  '    <section class="settings-card" aria-labelledby="settingsGroupUpdate">',
-  '      <h2 class="settings-card-title" id="settingsGroupUpdate">更新与下载</h2>',
-  '      <div class="settings-row">',
-  '        <span class="settings-label">启动时检查更新</span>',
-  '        <span class="settings-desc">每次打开应用问一次有没有新版本;查不到也不影响使用</span>',
-  '        <div class="settings-ctl" data-role="updateCtl"></div>',
-  '      </div>',
+  /* ---------- 3. 下载(只有桌面壳有"每次导出询问位置"这条能力) ---------- */
+  '    <section class="settings-card" data-role="downloadCard" aria-labelledby="settingsGroupDownload">',
+  '      <h2 class="settings-card-title" id="settingsGroupDownload">下载</h2>',
   '      <div class="settings-row" data-role="promptRow" hidden>',
   '        <span class="settings-label">每次导出询问位置</span>',
   '        <span class="settings-desc">导出前弹系统的另存为;关掉就直接落到下载目录</span>',
@@ -355,14 +390,71 @@ const SHELL = [
   '      </div>',
   '    </section>',
 
-  /* ---------- 4. 诊断与关于 ---------- */
-  '    <section class="settings-card" aria-labelledby="settingsGroupDiag">',
-  '      <h2 class="settings-card-title" id="settingsGroupDiag">诊断与关于</h2>',
+  /* ---------- 4. 关于与更新(原「关于」页并入这里) ----------
+   * 排版与其它卡片完全一致(settings-card + settings-row),不另起一套视觉;
+   * 行里只放"这是什么 / 影响什么 / 怎么改",实现术语不进正文。
+   * 设备信息只在手机端出现,保存目录只在桌面端出现(见 createPage 的平台分支)。 */
+  '    <section class="settings-card" id="settingsAboutCard" data-role="aboutCard" aria-labelledby="settingsGroupAbout">',
+  '      <h2 class="settings-card-title" id="settingsGroupAbout">关于与更新</h2>',
   '      <div class="settings-row">',
   '        <span class="settings-label">版本</span>',
   '        <span class="settings-desc">与安装包文件名、更新检查用的是同一个号</span>',
-  '        <div class="settings-ctl"><b class="settings-value" data-role="versionValue">—</b></div>',
+  '        <div class="settings-ctl">',
+  '          <b class="settings-value" data-role="versionValue">—</b>',
+  '          <span class="settings-value settings-value-channel" data-role="channelValue">网页版</span>',
+  '        </div>',
   '      </div>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">更新</span>',
+  '        <span class="settings-desc">向 GitCode 查一次最新版;连不上时自动改问 GitHub</span>',
+  '        <div class="settings-ctl">',
+  '          <button type="button" class="settings-btn" data-role="checkUpdate" aria-busy="false" title="向 GitCode 查最新版本,连不上时自动改问 GitHub">检查更新</button>',
+  '        </div>',
+  '        <p class="settings-update" data-role="updateStatus" data-state="idle" role="status" aria-live="polite" hidden></p>',
+  '      </div>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">启动时检查更新</span>',
+  '        <span class="settings-desc">每次打开应用问一次有没有新版本;查不到也不影响使用</span>',
+  '        <div class="settings-ctl" data-role="updateCtl"></div>',
+  '      </div>',
+  '      <div class="settings-row" data-role="dirRow" hidden>',
+  '        <span class="settings-label">保存目录</span>',
+  '        <span class="settings-desc">导出成片的落点;打不开也能从下载列表里定位</span>',
+  '        <div class="settings-ctl">',
+  '          <button type="button" class="settings-btn" data-role="openDir" title="在资源管理器里打开导出的视频所在的文件夹">打开</button>',
+  '        </div>',
+  '        <code class="settings-path" data-role="dirPath"></code>',
+  '      </div>',
+  '      <div class="settings-row" data-role="deviceRow" hidden>',
+  '        <span class="settings-label">设备</span>',
+  '        <span class="settings-desc">底栏点不动 / 界面被系统手势区压住时,把这段发给开发者</span>',
+  '        <div class="settings-ctl">',
+  '          <button type="button" class="settings-btn" data-role="copyDevice" title="把下面的设备信息复制到剪贴板,反馈问题时粘贴过来即可">',
+  '            <span data-role="copyDeviceText">复制设备信息</span>',
+  '          </button>',
+  '        </div>',
+  '        <pre class="settings-device" data-role="deviceInfo"></pre>',
+  '        <p class="settings-hint" data-role="deviceStatus" role="status" aria-live="polite"></p>',
+  '      </div>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">项目主页</span>',
+  '        <span class="settings-desc">源码、发行说明与历史版本都在这里</span>',
+  '        <div class="settings-ctl settings-links">',
+  '          <a class="settings-link" href="https://github.com/TFR-Studios/DeltaForceAnimation_app" target="_blank" rel="noopener noreferrer">GitHub</a>',
+  '          <span class="settings-sep" aria-hidden="true">/</span>',
+  '          <a class="settings-link" href="https://gitcode.com/TFR-Studios/DeltaForceAnimation_app" target="_blank" rel="noopener noreferrer">GitCode</a>',
+  '        </div>',
+  '      </div>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">许可与素材</span>',
+  '        <span class="settings-desc">编辑器代码 GPL-3.0;动画素材版权归原游戏所有,不在 GPL 授权内</span>',
+  '        <p class="settings-hint">动画由人工使用 AE 制作,未使用 AI</p>',
+  '      </div>',
+  '    </section>',
+
+  /* ---------- 5. 诊断 ---------- */
+  '    <section class="settings-card" aria-labelledby="settingsGroupDiag">',
+  '      <h2 class="settings-card-title" id="settingsGroupDiag">诊断</h2>',
   '      <div class="settings-row">',
   '        <span class="settings-label">运行环境</span>',
   '        <span class="settings-desc">决定透明视频与日志目录能不能用</span>',
@@ -377,15 +469,8 @@ const SHELL = [
   '        <code class="settings-path" data-role="logPath"></code>',
   '      </div>',
   '      <div class="settings-row">',
-  '        <span class="settings-label">关于</span>',
-  '        <span class="settings-desc">许可、制作声明与检查更新都在那一页</span>',
-  '        <div class="settings-ctl">',
-  '          <button type="button" class="settings-btn" data-role="goAbout" title="跳到「关于」页">查看关于</button>',
-  '        </div>',
-  '      </div>',
-  '      <div class="settings-row">',
   '        <span class="settings-label">全部设置</span>',
-  '        <span class="settings-desc">连主题与侧栏一起还原;点一次要再点一次才真的执行</span>',
+  '        <span class="settings-desc">连主题与侧栏默认值一起还原;点一次要再点一次才真的执行</span>',
   '        <div class="settings-ctl">',
   '          <button type="button" class="settings-btn settings-btn-danger" data-role="resetAll" title="把这一页的所有选择恢复成出厂默认值">恢复全部设置</button>',
   '        </div>',
@@ -470,10 +555,29 @@ function createPage(host: HTMLElement): PageController {
   });
   pick<HTMLElement>('themeCtl').append(themeSeg.el);
 
+  /* 手机上没有侧边栏:同一个位置换成「底栏默认展开」(展开成胶囊 / 收起成圆钮)。
+   * 模型与桌面侧栏完全一致 —— 这一项只决定**下次启动**,手动收起写运行时键,
+   * 两边互不回写;区别只是手机不需要再调一次本地 apply,底栏自己订阅了设置变化。 */
+  const mobileShell = isMobileShell();
+  pick<HTMLElement>('railLabel').textContent = mobileShell ? '底栏默认展开' : '侧边栏默认展开';
+  pick<HTMLElement>('railDesc').textContent = mobileShell
+    ? '只决定下次启动时底栏是展开成胶囊还是收起成圆钮;平时手动收起 / 展开不改变这一项'
+    : '只决定下次启动时侧栏是否已经展开;平时手动收起 / 展开不改变这一项';
+  const pageSub = pick<HTMLElement>('pageSub');
+  pageSub.textContent = (mobileShell
+    ? '导出、外观、关于与更新都在这一页;除「底栏默认展开」外都是改完即生效'
+    : '导出、外观、关于与更新都在这一页;除「侧边栏默认展开」外都是改完即生效');
+
   const railSwitch = buildSwitch({
-    label: '侧边栏默认展开',
-    /* 先作用在当前界面(立刻看到侧栏展开/收起),再持久化下次启动的默认值。 */
+    label: mobileShell ? '底栏默认展开' : '侧边栏默认展开',
+    /* 只写「下次启动时」的默认值(桌面顺手把当前界面也切过去,让用户立刻看到效果)。
+     * 当前会话的展开态归顶栏按钮 / Ctrl+B(手机归折叠钮),它们写运行时键,
+     * 不会回写这里 —— 所以"手动折叠把开关也关掉"不会再发生。 */
     onChange: (on) => {
+      if (mobileShell) {
+        saveSettings({ navExpanded: on });   /* mobile.ts 订阅到变化后立刻换形态 */
+        return;
+      }
       applyRailExpanded(on);
       saveSettings({ railExpanded: on });
     },
@@ -487,15 +591,26 @@ function createPage(host: HTMLElement): PageController {
   pick<HTMLElement>('updateCtl').append(updateSwitch.el);
 
   const versionValue = pick<HTMLElement>('versionValue');
+  const channelValue = pick<HTMLElement>('channelValue');
+  const checkBtn = pick<HTMLButtonElement>('checkUpdate');
+  const updateStatusEl = pick<HTMLElement>('updateStatus');
   const runtimeValue = pick<HTMLElement>('runtimeValue');
   const logPath = pick<HTMLElement>('logPath');
   const openLogsBtn = pick<HTMLButtonElement>('openLogs');
-  const goAboutBtn = pick<HTMLButtonElement>('goAbout');
   const resetExportBtn = pick<HTMLButtonElement>('resetExport');
   const resetAllBtn = pick<HTMLButtonElement>('resetAll');
   const resultEl = pick<HTMLElement>('result');
   const promptRow = pick<HTMLElement>('promptRow');
   const promptCtl = pick<HTMLElement>('promptCtl');
+  const downloadCard = pick<HTMLElement>('downloadCard');
+  const dirRow = pick<HTMLElement>('dirRow');
+  const dirPath = pick<HTMLElement>('dirPath');
+  const openDirBtn = pick<HTMLButtonElement>('openDir');
+  const deviceRow = pick<HTMLElement>('deviceRow');
+  const deviceInfoEl = pick<HTMLElement>('deviceInfo');
+  const deviceStatusEl = pick<HTMLElement>('deviceStatus');
+  const copyDeviceBtn = pick<HTMLButtonElement>('copyDevice');
+  const copyDeviceText = pick<HTMLElement>('copyDeviceText');
 
   let promptSwitch: Switch | null = null;
 
@@ -544,11 +659,9 @@ function createPage(host: HTMLElement): PageController {
     return THREAD_VALUES.has(raw) ? raw : 'auto';
   }
 
-  /** 侧边栏的"真值"在 <html data-rail> 上(外壳的 Ctrl+B 与 applyRailExpanded 都写它),
-   *  所以开关读属性而不是只读本地副本:用户在别处收起侧栏,这里跟着变。 */
-  function syncRail(): void {
-    railSwitch.set(document.documentElement.dataset.rail === 'expanded');
-  }
+  /* 侧边栏开关**不**再盯 <html data-rail>:那个属性表达的是"当前会话"的展开态,
+   * 顶栏按钮 / Ctrl+B 会改它。设置页这一项表达的是"下次启动时",两者不是一回事。
+   * 它只读 prefs 里的默认值(见 syncAll),所以手动折叠不会再把它带偏。 */
 
   /** 一次把控件刷成当前设置。自己写设置时也会经由 onSettingsChange 走到这里,幂等。 */
   function syncAll(): void {
@@ -558,7 +671,7 @@ function createPage(host: HTMLElement): PageController {
     parallelSwitch.set(settings.exportParallel);
     threadsSelect.value = threadValue(settings.exportThreads);
     threadsSelect.disabled = !settings.exportParallel;
-    railSwitch.set(settings.railExpanded);
+    railSwitch.set(mobileShell ? settings.navExpanded : settings.railExpanded);
     updateSwitch.set(settings.autoCheckUpdate);
     syncThreadsHint();
     syncTheme();
@@ -599,9 +712,9 @@ function createPage(host: HTMLElement): PageController {
   async function runResetAll(): Promise<void> {
     disarmReset();
     resetSettings();
-    /* 镜像项(启动检查更新 / 侧边栏)不在 resetSettings 的范围内,单独写回默认值。 */
-    saveSettings({ autoCheckUpdate: true, railExpanded: false });
-    applyRailExpanded(false);
+    /* 镜像项(启动检查更新 / 侧栏·底栏默认展开)不在 resetSettings 的范围内,单独写回默认值。 */
+    saveSettings({ autoCheckUpdate: true, railExpanded: false, navExpanded: true });
+    if (!mobileShell) applyRailExpanded(false);
     applyTheme('dark');
     syncAll();
     const downloads = win.dfaeDownloads;
@@ -611,7 +724,9 @@ function createPage(host: HTMLElement): PageController {
       } catch { /* 主进程没应答:偏好没写成功,但界面仍按默认值显示 */ }
     }
     if (promptSwitch) promptSwitch.set(false);
-    setResult('已恢复全部默认值:MP4 / 自动分辨率 / 并行开启 / 深色主题 / 侧栏收起', 'ok');
+    setResult(mobileShell
+      ? '已恢复全部默认值:MP4 / 自动分辨率 / 并行开启 / 深色主题 / 底栏启动时展开'
+      : '已恢复全部默认值:MP4 / 自动分辨率 / 并行开启 / 深色主题 / 侧栏启动时收起', 'ok');
   }
 
   resetAllBtn.addEventListener('click', () => {
@@ -623,16 +738,19 @@ function createPage(host: HTMLElement): PageController {
   });
 
   /* ---------- 主题:顶栏切换时本页跟着同步(同一个状态,不能各显示各的) ---------- */
-  const themeObserver = new MutationObserver(() => syncTheme());
+  const themeObserver = new MutationObserver(() => {
+    syncTheme();
+    /* 设备快照里写着当前主题,换主题后重新采一次 */
+    if (deviceRow.hidden === false) paintDeviceInfo();
+  });
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-  /* 侧边栏同理:Ctrl+B / 顶栏那枚按钮改了 data-rail,这一页的开关立刻跟上。 */
-  const railObserver = new MutationObserver(() => syncRail());
-  railObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-rail'] });
-
-  /* ---------- 其它页面改了偏好(如「关于」页的启动检查更新):回到本页时重读 ---------- */
+  /* ---------- 其它页面 / 启动流程改了偏好(如顶栏主题、外壳的自动检查开关):
+   * 回到本页时重读一次。不监听 data-rail —— 那个属性是"当前会话",不是这里的默认值。 ---------- */
   const hostObserver = new MutationObserver(() => {
-    if (!host.hidden) syncAll();
+    if (host.hidden) return;
+    syncAll();
+    paintDeviceInfo();
   });
   hostObserver.observe(host, { attributes: true, attributeFilter: ['hidden', 'class'] });
 
@@ -643,15 +761,30 @@ function createPage(host: HTMLElement): PageController {
     parallelSwitch.set(settings.exportParallel);
     threadsSelect.value = threadValue(settings.exportThreads);
     threadsSelect.disabled = !settings.exportParallel;
-    railSwitch.set(settings.railExpanded);
+    railSwitch.set(mobileShell ? settings.navExpanded : settings.railExpanded);
     updateSwitch.set(settings.autoCheckUpdate);
     syncThreadsHint();
   });
 
-  /* ---------- 版本 / 运行环境 ---------- */
-  const version = appVersion();
-  versionValue.textContent = version ? 'v' + version : '未知';
-  versionValue.title = version ? '来自 package.json 的 version' : '构建期未注入版本号';
+  /* ---------- 版本 / 渠道 / 运行环境 ---------- */
+  let currentVersion = appVersion();
+  function paintVersion(): void {
+    versionValue.textContent = currentVersion ? 'v' + currentVersion : '未知';
+    versionValue.title = currentVersion
+      ? '来自 package.json 的 version;桌面端以主进程回报的版本为准'
+      : '构建期未注入版本号';
+  }
+  paintVersion();
+  channelValue.textContent = channelLabel();
+
+  /* 保存目录只在桌面客户端有意义:手机的落点是系统相册,网页版没有主进程。
+   * 与原来关于页一致 —— 有这条能力才显示整行,点了打不开就把原因写进结果行。 */
+  const downloadsBridge = win.dfaeDownloads;
+  const canOpenDir = !!downloadsBridge
+    && downloadsBridge.isDesktop === true
+    && !isMobileShell()
+    && typeof downloadsBridge.reveal === 'function';
+  dirRow.hidden = !canOpenDir;
 
   void (async () => {
     const desktop = win.dfaeDesktop;
@@ -666,10 +799,36 @@ function createPage(host: HTMLElement): PageController {
     try {
       const info = await desktop.getInfo();
       runtimeValue.textContent = describeRuntime(info);
+      /* 版本以**实际在跑的那个**为准:主进程回报的版本号与构建期常量不一致时,
+       * 界面与更新检查都要跟着它走,否则会拿旧号去比、误报"已是最新"。 */
+      if (info && info.version && info.version !== currentVersion) {
+        currentVersion = info.version;
+        paintVersion();
+        paintDeviceInfo();
+      }
+      const dir = info && typeof info.exportDir === 'string' ? info.exportDir : '';
+      if (canOpenDir) {
+        dirPath.textContent = dir || '路径暂不可读';
+        dirPath.title = dir;
+      }
     } catch {
       runtimeValue.textContent = '桌面客户端(信息读取失败)';
     }
   })();
+
+  if (canOpenDir) {
+    openDirBtn.addEventListener('click', () => {
+      void (async () => {
+        try {
+          const ok = await downloadsBridge!.reveal!('');
+          if (ok === false) setResult('没能打开保存目录,可以去下载列表里定位文件', 'error');
+          else setResult('已在资源管理器里打开保存目录', 'ok');
+        } catch {
+          setResult('打开保存目录失败,可以去下载列表里定位文件', 'error');
+        }
+      })();
+    });
+  }
 
   /* ---------- 日志目录:有桥才给"打开",网页版说清没有文件 ---------- */
   const logs = win.dfaeLogs;
@@ -706,10 +865,268 @@ function createPage(host: HTMLElement): PageController {
     logPath.textContent = '网页版只在内存里记录,关掉页面就没了';
   }
 
-  /* ---------- 跳到关于:只派事件,切页由外壳负责(本模块不 import start-screen) ---------- */
-  goAboutBtn.addEventListener('click', () => {
-    window.dispatchEvent(new CustomEvent('dfae:navigate', { detail: 'about' }));
-  });
+  /* ---------- 关于与更新:检查更新 ----------
+   * 三态是硬要求:进行中(按钮禁用 + 一条不确定的扫描线)、失败(--danger)、
+   * 已是最新(中性色 —— --ok 只留给导出成功);发现新版本用 --warn,因为它需要用户处理。
+   * 下载与安装不在这里:那是外壳的全屏提示(start-screen.ts),这里只把结果用事件递出去,
+   * 避免把主进程下载 / 校验 / 启动安装器那一整套复制到设置页。 */
+  type CheckState = 'idle' | 'checking' | 'latest' | 'available' | 'error';
+  let checkState: CheckState = 'idle';
+  let checkToken = 0;
+
+  function setCheckState(state: CheckState, html = '', title = ''): void {
+    checkState = state;
+    updateStatusEl.dataset.state = state;
+    updateStatusEl.innerHTML = html;
+    updateStatusEl.title = title;
+    updateStatusEl.hidden = state === 'idle';
+    checkBtn.disabled = state === 'checking';
+    checkBtn.setAttribute('aria-busy', state === 'checking' ? 'true' : 'false');
+    checkBtn.textContent = state === 'checking' ? '正在检查…' : '检查更新';
+  }
+
+  async function runUpdateCheck(): Promise<void> {
+    if (checkState === 'checking') return;
+    const token = ++checkToken;
+    setCheckState('checking', '正在检查更新…');
+    const res = await checkForUpdate({ current: currentVersion, platform: platformKind() });
+    /* 检查期间被重建 / 又点了一次:旧结果不再画到界面上 */
+    if (token !== checkToken) return;
+    if (res.kind === 'error') {
+      setCheckState('error', esc(res.message), res.detail);
+      return;
+    }
+    if (res.kind === 'latest') {
+      setCheckState(
+        'latest',
+        '已是最新版本 <b>v' + esc(res.release.version) + '</b> · 来源 ' + esc(res.origin.label),
+        '更新源:' + res.origin.label,
+      );
+      return;
+    }
+    const url = res.asset ? res.asset.url : res.release.pageUrl;
+    setCheckState(
+      'available',
+      '发现新版本 <b>v' + esc(res.release.version) + '</b> · 来源 ' + esc(res.origin.label) +
+        ' <a class="settings-link" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">前往下载</a>',
+      res.asset ? '安装包 ' + res.asset.name : '打开发行版页面',
+    );
+    /* 外壳监听这个事件,决定要不要弹既有的全屏更新提示(应用内下载安装也在那里,
+     * 见 start-screen.ts)。事件派不出去不影响这一行状态 —— 它已经把结论写清了。 */
+    try {
+      window.dispatchEvent(new CustomEvent('dfae:update-found', {
+        detail: {
+          version: res.release.version,
+          origin: res.origin.label,
+          pageUrl: res.release.pageUrl,
+          asset: res.asset ? { url: res.asset.url, name: res.asset.name } : null,
+        },
+      }));
+    } catch { /* 老内核没有 CustomEvent 构造器 */ }
+  }
+
+  checkBtn.addEventListener('click', () => { void runUpdateCheck(); });
+
+  /* ---------- 关于与更新:设备信息(手机端排障用) ----------
+   * 原「关于」页那一块整体搬过来,采集口径不变:视口 / 安全区 / 底栏落点 / 最近一次点击 /
+   * UA / 内核 / 字体状态 …… 每次重画都**现取**,不缓存(旋屏、软键盘、换主题都会让其中几项变)。
+   * 桌面端整块隐藏 —— 那里有 DevTools。
+   * 唯一变化:最近一次底栏点击由外壳写进 <html data-dfae-tap>(见 start-screen.ts),
+   * 本模块只读它,两个模块不必互相 import。 */
+  const railEl = document.getElementById('appRail');
+  let lastTapInfo = document.documentElement.dataset.dfaeTap || '尚无点击';
+
+  /** 包一层 try:总有几个属性会在某些 WebView / 被策略拦掉的存储上直接抛,
+   *  一处抛掉不该把整块现场数据变成空白。 */
+  function probe<T>(fn: () => T, fallback: T): T {
+    try { return fn(); } catch { return fallback; }
+  }
+
+  /** 内嵌字体状态(排障用):手机上字体没注册成功时文字会回退系统字体,
+   *  用户看到的就是「导出视频里字大了一圈」。main.ts 注册后挂 __DFAE_FONTS__,这里只读。 */
+  function fontStatusText(): string {
+    const snap = probe(
+      () => (window as unknown as { __DFAE_FONTS__?: { states?: Record<string, string>; warnings?: string[] } }).__DFAE_FONTS__,
+      undefined,
+    );
+    const states = snap && snap.states ? snap.states : {};
+    const names = Object.keys(states);
+    if (!names.length) return '未注册(可能尚未载入动画)';
+    const failed = names.filter((n) => states[n] !== 'ready');
+    const fontsSize = probe(() => (document.fonts ? document.fonts.size : 0), 0);
+    return (failed.length ? '未生效 ' + failed.join(' / ') : '全部生效(' + names.length + ')') +
+      ' · document.fonts ' + fontsSize + ' 个' +
+      (snap && snap.warnings && snap.warnings.length ? ' · 警告 ' + snap.warnings.join('; ') : '');
+  }
+
+  /** 按「标签: 值 · 标签: 值」分组成行:一行一组相关读数,不会把卡片撑成一句超长行,
+   *  复制出去也是人眼能扫的结构。第一行保持原来的"现场读数"格式。 */
+  function collectDeviceInfo(): string[] {
+    const ua = probe(() => navigator.userAgent, '');
+    const uaCh = probe(
+      () => (navigator as unknown as {
+        userAgentData?: { brands?: { brand: string; version: string }[]; mobile?: boolean; platform?: string };
+      }).userAgentData,
+      undefined,
+    );
+    const vv = window.visualViewport;
+    const cs = getComputedStyle(document.documentElement);
+    const inset = (name: string): string => cs.getPropertyValue(name).trim() || '0px';
+    const safeB = inset('--m-safe-b');
+    const railRect = railEl ? railEl.getBoundingClientRect() : null;
+    const theme = document.documentElement.dataset.theme === 'light' ? '浅色' : '深色';
+    const rendererSel = document.getElementById('selRenderer') as HTMLSelectElement | null;
+    const nativeShell = (window as unknown as { __DFAE_MOBILE__?: boolean }).__DFAE_MOBILE__ === true;
+    const portrait = window.innerWidth <= window.innerHeight;
+    const orientation = probe(() => (screen.orientation ? screen.orientation.type : ''), '');
+    const kernel = (() => {
+      const chrome = /Chrome\/([\d.]+)/.exec(ua);
+      if (chrome) return 'Chrome/' + chrome[1];
+      const other = /(Firefox|Version)\/([\d.]+)/.exec(ua);
+      return other ? other[1] + '/' + other[2] : '—';
+    })();
+    const tzOffsetMin = -new Date().getTimezoneOffset();
+    const tzName = probe(() => Intl.DateTimeFormat().resolvedOptions().timeZone, '') || '未知';
+    const tzText = 'UTC' + (tzOffsetMin >= 0 ? '+' : '-') +
+      Math.abs(tzOffsetMin / 60).toFixed(tzOffsetMin % 60 === 0 ? 0 : 1);
+    /* localStorage 探一次而不是只看 typeof:存在但写不进去(隐私模式 / 配额满)才是真问题 */
+    const storage = probe(() => {
+      const k = '__dfae_probe__';
+      localStorage.setItem(k, '1');
+      localStorage.removeItem(k);
+      return '可用';
+    }, '不可用');
+    const coarse = probe(() => window.matchMedia('(pointer: coarse)').matches, false);
+    const mem = probe(() => {
+      const gb = (navigator as unknown as { deviceMemory?: number }).deviceMemory;
+      return gb ? gb + 'GB' : '未知';
+    }, '未知');
+    const brands = uaCh && uaCh.brands && uaCh.brands.length
+      ? uaCh.brands.map((b) => b.brand + ' ' + b.version).join(', ')
+      : '—';
+    const uaChText = uaCh
+      ? 'brands: ' + brands + ' · mobile: ' + (uaCh.mobile === true ? '是' : '否') + ' · platform: ' + (uaCh.platform || '—')
+      : '不支持';
+    /* 底栏落点:外壳每次真实点击都会把它写进 <html data-dfae-tap> */
+    lastTapInfo = document.documentElement.dataset.dfaeTap || lastTapInfo;
+
+    return [
+      '设备 · 视口 ' + window.innerWidth + '×' + window.innerHeight +
+        ' · 安全区底 ' + safeB +
+        (railRect ? ' · 底栏 y=' + Math.round(railRect.y) + ' 高=' + Math.round(railRect.height) : '') +
+        ' · ' + lastTapInfo,
+      '版本: v' + currentVersion + ' · ' + channelLabel(),
+      '主题: ' + theme + ' · 渲染器: ' + (rendererSel ? rendererSel.value : '—') +
+        ' · 方向: ' + (portrait ? '竖屏' : '横屏') + (orientation ? '(' + orientation + ')' : '') +
+        ' · 原生壳: ' + (nativeShell ? '是' : '否') +
+        ' · 安全上下文: ' + (window.isSecureContext ? '是' : '否'),
+      '屏幕: ' + probe(() => screen.width + '×' + screen.height, '—') + ' @' + window.devicePixelRatio +
+        ' · 可视视口: ' + (vv
+          ? Math.round(vv.width) + '×' + Math.round(vv.height) + ' (offset ' +
+            Math.round(vv.offsetLeft) + ',' + Math.round(vv.offsetTop) + ' · scale ' + vv.scale + ')'
+          : '不支持'),
+      '安全区: 上 ' + inset('--m-safe-t') + ' 右 ' + inset('--m-safe-r') +
+        ' 下 ' + safeB + ' 左 ' + inset('--m-safe-l'),
+      '平台: ' + probe(() => navigator.platform, '') + ' · 内核: ' + kernel +
+        ' · 语言: ' + probe(() => navigator.language, '') + ' · 时区: ' + tzName + ' (' + tzText + ')',
+      'CPU: ' + probe(() => navigator.hardwareConcurrency || 0, 0) + ' 线程 · 内存: ' + mem +
+        ' · 本地存储: ' + storage + ' · 输入: ' + (coarse ? '粗指针(触摸)' : '精确指针') +
+        ' · 触点: ' + probe(() => navigator.maxTouchPoints || 0, 0),
+      '字体: ' + fontStatusText(),
+      'UA-CH: ' + uaChText,
+      'UA: ' + (ua || '—'),
+    ];
+  }
+
+  /** 复制出去的那一份:标题行带渠道与版本,第二行是 ISO 时间 ——
+   *  "用户什么时候拿到的这份数据"决定它对应哪次构建,口头问一遍很容易记错。 */
+  function buildDeviceInfoReport(): string {
+    return [
+      '三角洲行动动画编辑器 ' + channelLabel() + ' v' + currentVersion + ' · 设备信息',
+      '复制时间: ' + new Date().toISOString(),
+    ].concat(collectDeviceInfo()).join('\n');
+  }
+
+  /** 剪贴板写入。安卓 WebView 里 navigator.clipboard 只在安全上下文才有,
+   *  Tauri 壳的自定义源经常不算安全上下文,所以必须有第二条路。 */
+  async function copyToClipboard(text: string): Promise<{ ok: boolean; why?: string }> {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return { ok: true };
+      }
+    } catch (e) {
+      return copyByExecCommand(text) ? { ok: true } : { ok: false, why: errText(e) };
+    }
+    return copyByExecCommand(text) ? { ok: true } : { ok: false, why: '当前 WebView 不允许写剪贴板' };
+  }
+
+  /** 兜底:临时 textarea + execCommand('copy')。用屏幕外定位而不是 display:none ——
+   *  选不中的元素 execCommand 会直接返回 false。 */
+  function copyByExecCommand(text: string): boolean {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    let ok = false;
+    try {
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      ok = document.execCommand('copy');
+    } catch { ok = false; }
+    ta.remove();
+    return ok;
+  }
+
+  let copyFlashTimer = 0;
+  /** 复制结果双通道反馈:按钮文案(拇指底下最直观)+ 状态行(role=status,读屏也能听到)。 */
+  function flashCopyResult(ok: boolean, why = ''): void {
+    copyDeviceText.textContent = ok ? '已复制' : '复制失败';
+    copyDeviceBtn.classList.toggle('is-copied', ok);
+    deviceStatusEl.dataset.state = ok ? 'ok' : 'error';
+    deviceStatusEl.textContent = ok
+      ? '已复制到剪贴板,直接粘贴发给开发者即可'
+      : '复制失败' + (why ? ':' + why : '') + ';可以长按上面的设备信息手动选中复制';
+    window.clearTimeout(copyFlashTimer);
+    copyFlashTimer = window.setTimeout(() => {
+      copyDeviceText.textContent = '复制设备信息';
+      copyDeviceBtn.classList.remove('is-copied');
+      deviceStatusEl.textContent = '';
+      deviceStatusEl.removeAttribute('data-state');
+    }, 2600);
+  }
+
+  function paintDeviceInfo(): void {
+    /* 手机端才显示:桌面上有 DevTools,这一整块只是噪音。 */
+    const show = isMobileShell();
+    deviceRow.hidden = !show;
+    if (!show) return;
+    deviceInfoEl.textContent = collectDeviceInfo().join('\n');
+  }
+
+  if (isMobileShell()) {
+    copyDeviceBtn.addEventListener('click', () => {
+      /* 先重画再复制:用户可能是先旋屏 / 换主题再回来点,展示与复制必须是同一份 */
+      paintDeviceInfo();
+      copyDeviceBtn.disabled = true;
+      void copyToClipboard(buildDeviceInfoReport())
+        .then((res) => flashCopyResult(res.ok, res.why))
+        .finally(() => { copyDeviceBtn.disabled = false; });
+    });
+  }
+
+  /* 旋屏 / 软键盘 / 渲染器切换都会改变快照里的读数:只在这一行可见时重采。 */
+  const onViewportChange = (): void => { if (!deviceRow.hidden) paintDeviceInfo(); };
+  window.addEventListener('resize', onViewportChange);
+  window.addEventListener('orientationchange', onViewportChange);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onViewportChange);
+  const rendererSelect = document.getElementById('selRenderer');
+  if (rendererSelect) rendererSelect.addEventListener('change', onViewportChange);
+
+  paintDeviceInfo();
 
   /* ---------- 每次导出询问保存位置:只有桌面壳有这条能力 ---------- */
   const downloads = win.dfaeDownloads;
@@ -745,11 +1162,16 @@ function createPage(host: HTMLElement): PageController {
         promptSwitch.set(!!on);
       } catch {
         promptRow.hidden = true;
+        downloadCard.hidden = true;
       }
     };
     promptCtl.append(promptSwitch.el);
     promptRow.hidden = false;
+    downloadCard.hidden = false;
     void syncPromptValue();
+  } else {
+    /* 网页版 / 手机:没有"另存为"这条能力,整张卡片不出现(只剩一个标题的空卡片是噪音)。 */
+    downloadCard.hidden = true;
   }
 
   /* ---------- 收尾 ---------- */
@@ -761,10 +1183,16 @@ function createPage(host: HTMLElement): PageController {
     dispose: () => {
       window.clearTimeout(resultTimer);
       window.clearTimeout(resetTimer);
+      window.clearTimeout(copyFlashTimer);
+      /* 让还在路上的检查结果失效:页面被重建后旧结果不该画到新实例上 */
+      checkToken += 1;
       themeObserver.disconnect();
-      railObserver.disconnect();
       hostObserver.disconnect();
       offSettings();
+      window.removeEventListener('resize', onViewportChange);
+      window.removeEventListener('orientationchange', onViewportChange);
+      if (window.visualViewport) window.visualViewport.removeEventListener('resize', onViewportChange);
+      if (rendererSelect) rendererSelect.removeEventListener('change', onViewportChange);
       promptSwitch = null;
     },
   };

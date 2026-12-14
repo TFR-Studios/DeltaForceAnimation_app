@@ -6,7 +6,8 @@
  *   2) 功能页容器是**第一次进入**时才建的(index.html 里不再有写死的 viewImage / viewAudio …);
  *   3) 每个功能页都能挂载出自己根节点(无桥时是「仅桌面可用」空态,mount 仍然成功);
  *   4) 同一次会话里反复进出不会重复创建容器 / 重复挂载;
- *   5) 手机端只留底栏五格(platform: 'desktop' 的功能与下载列表被滤掉)。
+ *   5) 手机端只留底栏五格(platform: 'desktop' 的功能与下载列表被滤掉);
+ *   6) 「关于」不再是一格:原关于页并入设置页的「关于与更新」卡片,导航里没有 about。
  * 依赖:npm run dev(默认连 5173),puppeteer-core + 本机 Chrome / Edge。
  * 目录级删除测试(删掉 feature.ts 后入口消失)见 tools/verify-modularity.mjs。
  */
@@ -58,7 +59,9 @@ try {
       ids: ['viewImage', 'viewAudio', 'viewIcons', 'viewSettings'].map((id) => !!document.getElementById(id)),
       features: [...document.querySelectorAll('.rail-item[data-feature]')].map((b) => b.dataset.feature),
     }));
-    check('桌面:导航顺序 = 创作 / 工具 / 系统', JSON.stringify(initial.rail) === JSON.stringify(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'about', 'settings']), JSON.stringify(initial.rail));
+    check('桌面:导航顺序 = 创作 / 工具 / 系统(无 about,关于已并入设置)',
+      JSON.stringify(initial.rail) === JSON.stringify(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'settings']),
+      JSON.stringify(initial.rail));
     check('桌面:功能入口带 data-feature 标记', JSON.stringify(initial.features) === JSON.stringify(['image', 'audio', 'icons', 'settings']), JSON.stringify(initial.features));
     check('桌面:功能页容器**尚未**创建(按需)', JSON.stringify(initial.ids) === JSON.stringify([false, false, false, false]), JSON.stringify(initial.ids));
 
@@ -72,6 +75,17 @@ try {
 
     check('图片编辑器:进入后容器与页面都出现', await enter('image', '#viewImage .imged, #viewImage .imged-host .imged', 800));
     check('设置页:进入后渲染 .settings-page', await enter('settings', '#viewSettings .settings-page', 600));
+    const aboutCard = await page.evaluate(() => {
+      const card = document.querySelector('#viewSettings [data-role="aboutCard"]');
+      return {
+        card: !!card,
+        check: !!document.querySelector('#viewSettings [data-role="checkUpdate"]'),
+        version: (document.querySelector('#viewSettings [data-role="versionValue"]') || {}).textContent || '',
+      };
+    });
+    check('设置页:「关于与更新」卡片含版本与检查更新(原关于页的唯一去向)',
+      aboutCard.card && aboutCard.check && /^v\d/.test(aboutCard.version),
+      JSON.stringify(aboutCard));
     check('音频提取:进入后渲染 .audio-page', await enter('audio', '#viewAudio .audio-page', 600));
     check('图标提取:进入后渲染 .icons-page', await enter('icons', '#viewIcons .icons-page', 600));
 
@@ -106,7 +120,9 @@ try {
     await page.goto(BASE + '?view=home&ui=mobile', { waitUntil: 'networkidle2', timeout: 30000 });
     await sleep(600);
     const rail = await page.evaluate(railOf);
-    check('手机:底栏五格(桌面专属功能已滤掉)', JSON.stringify(rail) === JSON.stringify(['home', 'editor', 'image', 'logs', 'about']), JSON.stringify(rail));
+    check('手机:底栏五格(桌面专属功能已滤掉,关于并入设置)',
+      JSON.stringify(rail) === JSON.stringify(['home', 'editor', 'image', 'logs', 'settings']),
+      JSON.stringify(rail));
     check('手机:无 JS 报错', errs.length === 0, errs.slice(0, 3).join(' | '));
     await page.screenshot({ path: path.join(OUT, 'features-mobile.png') });
     await page.close();

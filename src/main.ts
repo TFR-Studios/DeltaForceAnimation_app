@@ -44,22 +44,31 @@
  *   • 占位色不作为编辑项展示:纯红填充 #ff0000、纯白描边 #ffffff、预合成里的紫色描边 #5400ff(判据见 hideShapeFill / hideShapeStroke)。
  *
  * 导出管线:逐帧 renderer.renderFrame(n, true) 渲染 → WebCodecs H.264 编码 → mp4-muxer 封装 MP4;
- *   需要透明时走自封装 AVI(无压缩 BGRA + 预乘 alpha);浏览器不支持 WebCodecs 时回退 MJPEG AVI;
+ *   需要透明时走自封装 AVI(无压缩 BGRA,alpha 直通不预乘);浏览器不支持 WebCodecs 时回退 MJPEG AVI;
  *   个别 Canvas 画不出的效果会自动改走 SVG 逐帧光栅化导出。导出实例与预览实例完全隔离。
 */
+/* 老内核补丁必须排在**所有** import 之前:它给 Element/Document 补 replaceChildren、
+ * 给 Promise 补 allSettled,后面的模块(含 ui-upgrade)求值时就要用到。
+ * 安卓系统 WebView 长期停在 Chromium 74~86,缺这些 API 会在模块顶层直接抛错。 */
+import './legacy-shim';
 import lottie, { type AnimationItem } from 'lottie-web';
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import './style.css';
-/* 组件库升级必须排在最前:src/ui-upgrade.ts 用顶层 await 等 Fluent 自定义元素注册完成,
- * 并把骨架里的原生 <button> / <select> 之外的可交互控件就地换成 Fluent 组件。
- * 它必须在下面的模块体之前跑完 —— 本文件顶层就给 #animTrigger 这类元素绑了事件,
- * 升级晚一步,监听就会绑在已经被换掉的旧节点上(点击静默失效)。
+/* 组件库升级必须排在最前:src/ui-upgrade.ts 注册 Fluent 组件并导出 fluentReady,
+ * 本文件末尾的 boot() 等它兑现后才开始跑 —— 骨架里的原生 <button> 之外的可交互控件
+ * 会被就地换成 Fluent 组件,这个替换必须发生在本文件绑事件之前(本文件给 #animTrigger
+ * 这类元素绑事件;升级晚一步,监听就绑在已经被换掉的旧节点上,点击静默失效)。
+ * 顺序靠 boot() 而不是顶层 await:顶层 await 会把入口的语法下限抬到 Chromium 89,
+ * 直接砸掉安卓系统 WebView(详见文件末尾 boot 与 ui-upgrade 的说明)。
  * 颜色令牌仍然只在 style.css 里,这两个模块不定义任何色值。 */
-import { upgradeSelects } from './ui-upgrade';
+import { fluentReady, upgradeButtons, upgradeSelects, upgradeSwitches } from './ui-upgrade';
 import { initThemeAndSwitch } from './ui-theme';
 /* 移动端外壳与触屏手势。非触屏设备上它什么都没做(见 src/mobile.ts 的判定),
  * 所以桌面端的行为与样式与本模块无关。 */
 import { initMobileUI } from './mobile';
+/* 触屏滑杆防误触:手机上面板一滑就改到不透明度。判定规则与原理见模块头部说明。
+ * 装在 boot() 开头,文档级委托,懒加载页面(图片编辑器)里的滑杆同样受保护。 */
+import { installRangeTouchGuard } from './touch-guard';
 /* 桌面窗口边框:无边框窗口下的三枚窗口控件与顶栏拖动区。只在 Electron 桌面端生效,
  * 浏览器 / 手机 / 没有 window.dfaeWindow 的环境零副作用(见 src/window-frame.ts)。 */
 import { initWindowFrame } from './window-frame';
@@ -77,6 +86,8 @@ import { devEvent } from './devlog';
 import { loadSettings, onSettingsChange } from './prefs';
 /* 并行导出的并发度决策(纯函数):核数 + 内存 → 流水线路数。设置页只展示,导出时才真正使用。 */
 import { resolveExportConcurrency, describeConcurrency } from './export-threads';
+/* 透明 AVI 的帧编码(BGRA + 自下而上 + alpha 直通);纯函数,回归脚本直接测它。 */
+import { rgbaToBgraBottomUp } from './avi-frame';
 
 /* 应用外壳的导航轨:核心导航 + 功能注册表(src/features/)拼出来。
  * 这里只负责"先把导航建好",页面本身仍然按需懒加载(见 src/start-screen.ts)。 */
@@ -92,6 +103,24 @@ import blindsAudioUrl from '../animations/animation_3/反应堆音效.wav?url';
 import mandelBrickAudioUrl from '../animations/animation_9/UI_SOL_Said_Entry_Banner_611300523.wav?url';
 /* 任务弹窗动画音效(48kHz 立体声,约 4.4s,与 214 帧 @60fps ≈ 3.57s 不等长,导出时按画面时长截断) */
 import missionAudioUrl from '../animations/animation_4/misson.wav?url';
+/* 动画数据 / 位图素材的静态地址:原本写在文件中部(用到处就近声明),
+ * 现在统一提到顶部 —— 模块体被包进 boot()(见文件末尾),静态 import 只能出现在顶层。 */
+import animationDataUrl from '../animations/animation_1/animation_data.json?url';
+import windowsAnimationUrl from '../animations/animation_1/windows animation/windows_animation.json?url';
+import animation2DataUrl from '../animations/animation_2/animation_data.json?url';
+import animation2NextUrl from '../animations/animation_2/animation_data_next_fixed.json?url';
+import animation3DataUrl from '../animations/animation_3/animation_data.json?url';
+import missionDataUrl from '../animations/animation_4/animation_data.json?url';
+import mapTitleDataUrl from '../animations/animation_5/animation_data.json?url';
+import blastDataUrl from '../animations/animation_6/animation_data.json?url';
+import battlefieldDataUrl from '../animations/animation_7/animation_data.json?url';
+import evacPointDataUrl from '../animations/animation_8/animation_data.json?url';
+import mandelBrickDataUrl from '../animations/animation_9/animation_data.json?url';
+import itemSearchDataUrl from '../animations/animation_10/animation_data1_1.json?url';
+import battlefieldPresetRaw from '../animations/animation_7/preset.txt?raw';
+import missionIconUrl from '../animations/animation_4/images/MallIcon_HafuCoins.png?url';
+/* 滑杆填充比例的唯一实现(滑杆样式在 style.css,写入口径在这里) */
+import { syncRangeFill, syncAllRangeFills } from './range-fill';
 
 /* 共享字体资源的静态地址。
  * 不要写成 import ... from '*.ttf?url':Vite 7 的 dev server 对「模块请求 + ?url」
@@ -113,10 +142,36 @@ const FONT_CURVE_URL = new URL('../animations/animation_1/fonts/ProjectDTypeCurv
 const FONT_MEDIUM_WOFF2_URL = new URL('../animations/animation_1/fonts/ProjectDType-Medium.woff2', import.meta.url).href;
 const FONT_CURVE_WOFF2_URL = new URL('../animations/animation_1/fonts/ProjectDTypeCurve-Bold.woff2', import.meta.url).href;
 
+/* ---------- 启动信号(给 index.html 的内联看门狗) ----------
+ * 这一行能执行到,就说明入口 chunk 已经被内核成功解析并开始运行 —— 旧内核上语法失败时
+ * 整包一行都不执行,看门狗据此判断要不要弹"内核版本过低"的说明,而不是把一块
+ * 点不动的静态界面留给用户。模块跑起来之后那个面板要立刻摘掉(慢设备上可能已经弹了)。 */
+(window as unknown as { __DFAE_MODULE_STARTED__?: boolean }).__DFAE_MODULE_STARTED__ = true;
+document.getElementById('dfae-boot-fail')?.remove();
+
+/* ============================================================================
+ * 模块体:等 Fluent 组件注册完再跑
+ *
+ * 为什么整段包进一个函数,而不是用顶层 await:顶层 await 的语法下限是 Chromium 89,
+ * 而安卓端跑的是系统 WebView(实测 vivo S5 / Y9s / Y31s 停在 74~86)。入口 chunk 一旦含
+ * 顶层 await,整包在那类内核上直接 SyntaxError —— 加载层停住、界面点不动、桌面布局被
+ * 压进一块手机屏,连降级的机会都没有。
+ *
+ * 顺序必须保证(不能省):main.ts 在这里给 #animTrigger / #btnExport 这些元素绑事件,
+ * 而 ui-upgrade 会把它们换成 <fluent-button>。升级晚一步,监听就绑在已经被换掉的旧节点上
+ * —— 界面看着完全正常,按钮就是不响应。
+ *
+ * 组件库注册失败(极旧内核没有 ElementInternals)时 fluentReady 会照常兑现:升级函数自己
+ * 按 customElements.get 判断,拿不到就保留原生控件 —— 功能不受影响,只是外观不 Fluent。
+ * ========================================================================== */
+function boot(): void {
+
 /* ---------- 日志采集 ----------
  * 必须尽早初始化:启动过程中的 console 输出、字体注册、数据加载失败都发生在下面这些代码之前,
  * 晚了就只记录到"后半程"。日志页本身的 DOM 在 index.html 末尾已解析完成,这里可以安全绑定。 */
 initLogs();
+/* 滑杆防误触要在任何面板渲染之前装上:它是文档级委托,晚装只是白给一段可误触的时间。 */
+installRangeTouchGuard();
 
 
 /* ---------- 启动加载界面 ----------
@@ -162,6 +217,9 @@ function hideAppLoading(pct = 100) {
   if (appLoadingHidden) return;
   appLoadingHidden = true;
   renderLoadingPct(pct);
+  /* 界面已经接管:告诉 index.html 的内联看门狗不必再弹兼容说明。 */
+  (window as unknown as { __DFAE_READY__?: boolean }).__DFAE_READY__ = true;
+  document.getElementById('dfae-boot-fail')?.remove();
   const el = document.getElementById('app-loading');
   if (el) {
     el.classList.add('is-hidden');
@@ -195,6 +253,32 @@ function hideAppLoading(pct = 100) {
     }
     renderLoadingPct(step);
   }, 70);
+
+  /* 硬超时:首套动画迟迟不就绪时,最多等 12s 就把加载层收掉,让用户先进界面。
+   * 为什么需要:进度条只在 appLoadingReady(主动画 ready)之后才冲线 —— 而"ready"依赖
+   * 11MB 动画 JSON 的下载/解析 + 613 帧序列 + lottie 建树。桌面几百毫秒,安卓旧机上可以到
+   * 几十秒;载入链路里任何一个 await 永久挂住(字体注册、素材解码)就更没有尽头。
+   * 那种情况下用户看到的是「永远停在一个加载页」,连日志页都进不去。
+   * 12s 之后照常进界面:预览就绪后自己会显示,状态栏与日志会留下一条原因。 */
+  window.setTimeout(() => {
+    if (appLoadingReady || appLoadingHidden) return;
+    hideAppLoading(96);
+    /* 这里**不能**用 setStatus():它读的 #statusbar / #statusbarText 两个常量在下面才初始化
+     * (整段模块体都包在 boot() 里),而这个定时器恰恰是给"启动本身就慢"的情况兜底的 ——
+     * 慢启动时它会在那两行之前触发,解构到 TDZ 直接抛错,把 boot() 从中间打断:
+     * 表现是「界面出来了但什么都点不动」,报错还指向一个莫名其妙的变量名。
+     * 直接写 DOM 任何时刻都安全,状态栏的 error / 微光两套样式照旧。 */
+    const bar = document.getElementById('statusbar');
+    const barText = document.getElementById('statusbarText');
+    if (barText) barText.textContent = '素材仍在加载,界面已先行可用(预览就绪后会自动显示)';
+    if (bar) {
+      bar.classList.toggle('error', true);
+      bar.classList.remove('is-flash');
+      void bar.offsetWidth;
+      bar.classList.add('is-flash');
+    }
+    logs.warn('启动', '首套动画 12s 未就绪,已放行界面');
+  }, 12000);
 })();
 
 /* 音效播放音量(0-1):预览与导出统一使用,调低以避免音效过响 */
@@ -324,8 +408,15 @@ const audioFactory = (assetPath: string) => {
   let offset = 0;          // 起点位置(秒)
   let startedAt = 0;       // ctx.currentTime 中开始播放的时刻
 
+  /* 用户音量乘在这里:lottie 传进来的是数据里的出厂音量,增益节点写"出厂 × 用户增益"。
+   * 拖音量滑杆时由 liveAudioGainHooks 回调本函数 —— lottie 只在值变了才调 volume(),
+   * 外部改音量它一无所知。 */
+  const applyGainNow = () => {
+    if (gain) gain.gain.value = vol * audioGain;
+  };
+  liveAudioGainHooks.add(applyGainNow);
   const ensureGain = () => {
-    if (!gain) { gain = ctx.createGain(); gain.gain.value = vol; gain.connect(ctx.destination); }
+    if (!gain) { gain = ctx.createGain(); gain.gain.value = vol * audioGain; gain.connect(ctx.destination); }
   };
   /* 当前播放位置:在播就按 ctx 时间推算(精确),否则停在 offset */
   const currentPos = () => (playing ? offset + (ctx.currentTime - startedAt) * rateVal : offset);
@@ -406,12 +497,12 @@ const audioFactory = (assetPath: string) => {
     volume: (v?: number) => {
       if (v === undefined) return;
       vol = v;
-      if (gain) gain.gain.value = v;
+      applyGainNow();
     },
     setVolume: (v?: number) => {
       if (v === undefined) return;
       vol = v;
-      if (gain) gain.gain.value = v;
+      applyGainNow();
     },
   };
 };
@@ -447,7 +538,15 @@ function audioElementFactory(assetPath: string) {
     }
   };
 
-  const setVolume = (v?: number) => { if (v !== undefined) el.volume = v; };
+  /* 老 WebView 的兜底路径同样要吃到用户音量。HTMLMediaElement.volume 的上限是 1,
+   * 所以增益超过 100% 时它只能夹住(真正的增益要 WebAudio,这里已经是降级形态)。 */
+  let volRaw = 1;
+  const setVolume = (v?: number) => {
+    if (v === undefined) return;
+    volRaw = v;
+    el.volume = Math.min(1, v * audioGain);
+  };
+  liveAudioGainHooks.add(() => setVolume(volRaw));
   return {
     play: () => { wantPlay = true; tryPlay(); },
     pause: () => { wantPlay = false; el.pause(); },
@@ -465,7 +564,172 @@ function prefetchAudios() {
   audioFactory(bundledAudioUrl);
   audioFactory(exposedAudioUrl);
 }
-void prefetchAudios();
+/* 预载延到本轮模块体跑完再发:用户音效那一段把 `liveAudioGainHooks` 声明在下面
+ * (整段模块体都在 boot() 里,const 不提升),同步调用会撞上 TDZ —— 而且这一撞是致命的:
+ * boot() 当场中断,导航、移动端外壳、面板全都不建,只剩一张加载层。
+ * 预载本身不着急(它只是提前发音频请求),推到下一个宏任务最稳。 */
+window.setTimeout(prefetchAudios, 0);
+
+/* ---------- 用户音效:自定义上传 + 音量 ----------
+ * 出厂每套动画自带一个音效(见 ANIMATIONS[].audioUrl)。这里补的是"用户自己的音效":
+ * 上传一段音频替换当前动画的声音,再给一个 0-200% 的音量。
+ *
+ * 三个关键决定:
+ *  ① 换音效只改**数据里的音频资源地址**,不另起一套播放器。lottie 的音频层(ty:6)在实例
+ *     构建时用 audioFactory(assetPath) 建控制器,所以把那几个音频资源的 p 改掉之后,
+ *     预览(pause / seek / rate / 循环)与三条导出路(MP4 / AVI / 兼容录制)全部自动跟着换,
+ *     不需要在四处各写一遍。改写点是 applyAudioToData,幂等,每次重建都能再调。
+ *  ② 音量不进数据,乘在增益节点上。数据里的 au.lv 是出厂校准(0.3 = AUDIO_VOLUME),
+ *     用户音量是相对它的系数:拖滑杆当场就变,不必重建实例,也不会把数据改花。
+ *  ③ 音频文件只在内存里(Blob URL),刷新即还原 —— 与"编辑结果不落盘"一致;
+ *     只有音量百分比记在 localStorage。 */
+type UserAudio = {
+  /** 界面上显示的名字(文件名去掉扩展名) */
+  name: string;
+  /** Blob URL:预览的 fetch、导出的 decodeAudio、HTMLAudio 兜底都认 blob: */
+  url: string;
+  /** 解码后的时长(秒),只用于读数与"这段够不够长"的提示 */
+  duration: number;
+  size: number;
+};
+
+/** 本次会话里的自定义音效,按动画 key 分开存:切走再切回还在,刷新就没了 */
+const userAudioByAnim = new Map<string, UserAudio>();
+
+/** 音量增益 0..2:1 = 出厂音量。预览增益节点与三条导出路径共用同一个值 */
+let audioGain = loadAudioGain();
+const AUDIO_GAIN_KEY = 'dfae.audio.gain.v1';
+/** 上限 200%:自定义音效常常比出厂那几段轻,允许推到两倍;导出侧会做削顶保护 */
+const AUDIO_GAIN_MAX = 2;
+
+/** 正在发声的控制器:改音量时逐个回写增益节点。lottie 只在 au.lv 变化时调 volume(),
+ *  所以拖滑杆这种"外部改音量"没人替我们重放一次 —— 得自己推。 */
+const liveAudioGainHooks = new Set<() => void>();
+function applyAudioGainLive(): void {
+  for (const fn of liveAudioGainHooks) { try { fn(); } catch { /* 单个控制器出错不影响其它 */ } }
+}
+
+function clampAudioGain(v: number): number {
+  if (!Number.isFinite(v)) return 1;
+  return Math.min(AUDIO_GAIN_MAX, Math.max(0, v));
+}
+function loadAudioGain(): number {
+  try {
+    const raw = localStorage.getItem(AUDIO_GAIN_KEY);
+    if (raw === null) return 1;
+    return clampAudioGain(Number(raw));
+  } catch {
+    return 1;
+  }
+}
+function saveAudioGain(): void {
+  try { localStorage.setItem(AUDIO_GAIN_KEY, String(audioGain)); } catch { /* 隐私模式:本次有效即可 */ }
+}
+
+/** 出厂音量 × 用户增益。预览增益节点与 MP4 / AVI / 兼容录制三处都用这一个数,
+ *  否则会出现"预览很小、成片很响"(历史上三处各写一份 AUDIO_VOLUME 就差点这样)。 */
+function audioLevel(): number { return AUDIO_VOLUME * audioGain; }
+
+/** 这套动画的出厂音效(PNG 序列类动画没有,返回 null) */
+function builtinAudioUrlOf(key: string): string | null {
+  return ANIMATIONS.find((a) => a.key === key)?.audioUrl ?? null;
+}
+function userAudioOf(key: string): UserAudio | null { return userAudioByAnim.get(key) ?? null; }
+/** 当前动画最终用的音效地址:用户上传优先,其次出厂音效;两者都没有 = 这套动画无声 */
+function activeAudioUrlOf(key: string): string | null {
+  return userAudioOf(key)?.url ?? builtinAudioUrlOf(key);
+}
+
+/* 数据侧的两个标记:音频资源(重写 p 时只碰这些,别误伤图片 / 预合成)与注入的音频层 */
+const AUDIO_ASSET_FLAG = '__dfaeAudioAsset';
+const AUDIO_LAYER_FLAG = '__dfaeAudioLayer';
+
+/** 收集数据里所有音频层(ty:6)引用的资源 id,顺带回答"这套数据有没有音频层" */
+function collectAudioRefIds(layers: any[], out: Set<string>): void {
+  for (const l of layers ?? []) {
+    if (!l) continue;
+    if (l.ty === 6 && l.refId !== undefined) out.add(String(l.refId));
+    if (Array.isArray(l.layers)) collectAudioRefIds(l.layers, out);
+  }
+}
+
+/**
+ * 把「当前该放哪段音效」写进这份数据(幂等,每次重建都可以调)。
+ *
+ *  · 出厂就带音效的动画:只改写它已有的音频资源地址 —— 图层、时长、循环都不动;
+ *  · 出厂没有音效的动画,用户传了音效:现场补一个「资源 + ty:6 层」,
+ *    结构与 animations/animation_3 的注入完全一致(那边出厂就没有音频层);
+ *  · 用户把音效删掉:地址回到出厂值、注入的那层摘掉,数据与出厂逐字节一致。
+ *
+ * 注意不能"换数组":data.layers / data.assets 在别处被引用着(capture* 系列、导入序列),
+ * 这里一律就地增删元素。
+ */
+function applyAudioToData(data: any): void {
+  if (!data) return;
+  const url = activeAudioUrlOf(currentAnimKey);
+  const assets: any[] = Array.isArray(data.assets) ? data.assets : (data.assets = []);
+  const layers: any[] = Array.isArray(data.layers) ? data.layers : (data.layers = []);
+
+  /* ① 先摘掉上一次注入的层:必须在收集 refId 之前 ——
+   *    否则它自己的 refId 会让"这套数据已经有音频层"永远成立,下次重建就不补了。 */
+  for (let i = layers.length - 1; i >= 0; i--) {
+    if (layers[i]?.[AUDIO_LAYER_FLAG]) layers.splice(i, 1);
+  }
+
+  /* ② 认领音频资源:音频层 refId 指向的那些(任何一套动画都通用),
+   *    外加历史上按 id 命名(audio_0)的兜底。标记落在资源对象自己身上,下次进来不用重认。 */
+  const refIds = new Set<string>();
+  collectAudioRefIds(layers, refIds);
+  for (const a of assets) {
+    if (!a || a[AUDIO_ASSET_FLAG]) continue;
+    if ((a.id !== undefined && refIds.has(String(a.id))) || (typeof a.id === 'string' && /audio/i.test(a.id))) {
+      a[AUDIO_ASSET_FLAG] = true;
+    }
+  }
+  const audioAssets = assets.filter((a: any) => a && a[AUDIO_ASSET_FLAG]);
+  if (url) {
+    for (const a of audioAssets) { a.p = url; a.u = ''; a.e = 1; }
+  } else {
+    /* 没有任何可用音效(这套动画出厂无声、用户又删掉了自己的那段):
+     * 注入过的资源地址必须清掉 —— 留着就是一条指向已 revoke 的 blob URL。 */
+    for (const a of audioAssets) { if (a.id === '__user_audio') a.p = ''; }
+  }
+
+  /* ③ 出厂无音效、用户传了音效:补资源 + 补音频层 */
+  if (url && refIds.size === 0) {
+    let asset = audioAssets[0];
+    if (!asset) {
+      asset = { id: '__user_audio', u: '', p: url, e: 1, t: 2 };
+      asset[AUDIO_ASSET_FLAG] = true;
+      assets.push(asset);
+    }
+    let maxInd = 0;
+    const scanInd = (ls: any[]) => {
+      for (const l of ls ?? []) {
+        if (typeof l?.ind === 'number') maxInd = Math.max(maxInd, l.ind);
+        if (Array.isArray(l?.layers)) scanInd(l.layers);
+      }
+    };
+    scanInd(layers);
+    layers.push({
+      ddd: 0,
+      ind: maxInd + 1,
+      ty: 6,
+      nm: '自定义音效',
+      cl: 'wav',
+      refId: asset.id,
+      sr: 1,
+      ao: 0,
+      /* 音量仍按出厂校准写(lottie 按 0..100 解释);用户音量乘在增益节点上 */
+      au: { lv: { a: 0, k: [Math.round(AUDIO_VOLUME * 100)], ix: 1 } },
+      ip: data.ip ?? 0,
+      op: data.op ?? 359,
+      st: 0,
+      bm: 0,
+      [AUDIO_LAYER_FLAG]: true,
+    });
+  }
+}
 
 /* 开发期诊断钩子(生产构建里整段被摇掉):音频走没走 WebAudio、解码了几段、重启了几次。
  * 手机上的"没声音 / 重复开头 / 延迟"三类问题都靠这三个读数判定。 */
@@ -1581,6 +1845,21 @@ const iconOpacityVal = $<HTMLSpanElement>('iconOpacityVal');
 /* 「报酬信息」统一开关(仅任务弹窗动画):控制「预期报酬」「数字」与货币图标的显隐 */
 const missionRewardSection = $<HTMLDivElement>('missionRewardSection');
 const chkMissionReward = $<HTMLInputElement>('chkMissionReward');
+/* 音效(全端):自定义上传 / 试听 / 音量。DOM 在 index.html 的 #audioSection,
+ * 行为见后面的「音效:上传 / 试听 / 音量」段 */
+const audioSection = $<HTMLDivElement>('audioSection');
+const audioDrop = $<HTMLDivElement>('audioDrop');
+const audioBadge = $<HTMLElement>('audioBadge');
+const audioName = $<HTMLElement>('audioName');
+const audioMeta = $<HTMLElement>('audioMeta');
+const audioCount = $<HTMLElement>('audioCount');
+const audioFile = $<HTMLInputElement>('audioFile');
+const audioNote = $<HTMLElement>('audioNote');
+const btnAudioTry = $<HTMLButtonElement>('btnAudioTry');
+const btnAudioReset = $<HTMLButtonElement>('btnAudioReset');
+const audioGainRange = $<HTMLInputElement>('audioGainRange');
+const audioGainVal = $<HTMLElement>('audioGainVal');
+
 /* 预设(仅大战场弹窗动画):列表来自 animations/animation_7/preset.txt */
 const presetSection = $<HTMLDivElement>('presetSection');
 const presetToggle = $<HTMLButtonElement>('presetToggle');
@@ -2211,21 +2490,6 @@ function setStatus(msg: string, isError = false) {
  *   2) 播放时逐帧写入 —— tick() 里跟着帧号更新(见那里);
  *   3) 换动画后重新赋值 —— switchAnimation 里整栏重算一次。
  * 只在数值真的变了时才写样式,避免每帧产生无谓的样式重算。 */
-function syncRangeFill(el: HTMLInputElement): void {
-  const min = Number(el.min || 0);
-  const max = Number(el.max || 100);
-  const v = Number(el.value || 0);
-  const pct = max > min ? Math.max(0, Math.min(100, ((v - min) / (max - min)) * 100)) : 0;
-  const next = Math.round(pct * 10) / 10 + '%';
-  if (el.style.getPropertyValue('--range-fill') !== next) el.style.setProperty('--range-fill', next);
-}
-/* 把范围里所有滑杆的填充比例重算一遍。侧栏的图层列表是整段重画出来的,
- * 新生成的 .o-slider 不会自己带上比例,所以每次"一整栏内容换过"之后都要补一次。 */
-function syncAllRangeFills(root: ParentNode = document): void {
-  for (const el of root.querySelectorAll('input[type="range"]')) {
-    if (el instanceof HTMLInputElement) syncRangeFill(el);
-  }
-}
 document.addEventListener('input', (e) => {
   const t = e.target;
   if (t instanceof HTMLInputElement && t.type === 'range') syncRangeFill(t);
@@ -2396,6 +2660,11 @@ async function loadData(data: any, name: string) {
   // 这套位移逻辑只对位置暴露动画成立(图层号、底框都在那段数据里写死),其它动画走「图标不透明度」。
   if (!chkIcon.checked && iconToggleApplies()) setIconVisible(false, false);
   try {
+    /* 音效:把"用户上传的音效 / 出厂音效"写进即将构建的这份数据(幂等)。
+     * 必须排在所有 capture* / setup* 之后 —— 注入的 ty:6 层不该被"可编辑图层"采集到。
+     * 同一处顺手清掉上一实例的增益回调:实例一换,那些回调指向的就是已销毁的 GainNode。 */
+    applyAudioToData(data);
+    liveAudioGainHooks.clear();
     /* 实例落在新建的隐藏宿主里(见文件顶部的双缓冲说明),就绪后由 onAnimReady 收尾;
      * 记录当前实例是否走字形表,即时改字通道据此决定能不能直接改(见 liveApplyText)。 */
     const host = createAnimHost();
@@ -2491,6 +2760,10 @@ function onAnimReady() {
   syncDurationSlider();
   syncNextDurationSlider();
   if (anim) syncAllRangeFills(); // 帧范围 / 时长刚被改写:同步所有滑杆的已选进度
+  /* 音效卡片读数:首屏那条载入路径**不经过** switchAnimation(bootApp 直接 loadData),
+   * 只在那里同步的话首屏会一直停在 HTML 里的占位文案(「—」/试听禁用态)。
+   * 这里补一次,所有"数据真的到了"的路径就都覆盖到了。 */
+  syncAudioUI();
   /* 侧栏列表此时才真正按数据画完(#imageSection / #iconSection / #themeSection 的显隐
    * 是渲染列表时写的),所以区块跳转的选项要以这一遍为准 */
   renderSideNav();
@@ -3063,7 +3336,7 @@ function syncExportFormatUI() {
   selFormat.disabled = transparent;
   if (transparent) {
     selFormat.value = 'avi';
-    setExportHint('透明 AVI 已采用预乘 alpha,保留真实透明通道(供 AE/PR 合成)', true);
+    setExportHint('透明 AVI:32 位 BGRA,alpha 直通(未预乘),供 AE / PR / 达芬奇 合成;播放器不认 AVI 的 alpha,只会显示黑底', true);
   } else if (selFormat.value === 'mp4') {
     setExportHint('MP4 将使用当前背景色导出(播放流畅,推荐)', false);
   } else {
@@ -6607,6 +6880,10 @@ function reRenderPreservingStateCore(onSettled?: () => void) {
   }
   /* loadAnimation 也可能同步抛错(数据异常 / 容器异常):这条路径必须清掉看门狗、清掉宿主
    * 并放行单飞队列,否则后续所有重建请求都会被 rerenderBusy 挡住。 */
+  /* 音效:编辑期的重建也要重放一次音量改写(用户可能刚换过音效);
+   * 并清掉旧实例留下的增益回调(它们指向即将销毁的 GainNode) */
+  applyAudioToData(currentData);
+  liveAudioGainHooks.clear();
   try {
     newAnim = lottie.loadAnimation({
       container: host,
@@ -6690,20 +6967,8 @@ function reRenderPreservingStateCore(onSettled?: () => void) {
  * (?url)打包,不进首屏 JS:页面打开只拉默认动画;切换动画时才按需下载另一份
  * 数据包,并弹出加载浮层 + 实时进度条(浏览器缓存,二次切换不再下载)。
  * 音频已在启动时预载(prefetchAudios);音频不使用 JSON 内嵌版本。 */
-import animationDataUrl from '../animations/animation_1/animation_data.json?url';
-import windowsAnimationUrl from '../animations/animation_1/windows animation/windows_animation.json?url';
-import animation2DataUrl from '../animations/animation_2/animation_data.json?url';
-import animation2NextUrl from '../animations/animation_2/animation_data_next_fixed.json?url';
-import animation3DataUrl from '../animations/animation_3/animation_data.json?url';
-import missionDataUrl from '../animations/animation_4/animation_data.json?url';
-import mapTitleDataUrl from '../animations/animation_5/animation_data.json?url';
-import blastDataUrl from '../animations/animation_6/animation_data.json?url';
-import battlefieldDataUrl from '../animations/animation_7/animation_data.json?url';
-import evacPointDataUrl from '../animations/animation_8/animation_data.json?url';
-import mandelBrickDataUrl from '../animations/animation_9/animation_data.json?url';
 /* 物品搜索动画的数据文件在素材目录里叫 animation_data1_1.json(不是 animation_data.json),
  * 按素材原样引用,不重命名用户交付的文件 —— 分包规则(vite.config.ts)也照这个名字匹配。 */
-import itemSearchDataUrl from '../animations/animation_10/animation_data1_1.json?url';
 /* 黑潮爆破默认弹窗动画的位图素材(animations/animation_6/images/*.png):
  * JSON 里是相对路径(u:"images/"),站点产物里没有 images/ 目录,必须按静态资源打包后改写资源地址
  * (见 ensureBlastData)。目录里同时还有一份 AE 视频图层的素材(.gif / .mp4),它们随 ty:9 视频图层一起被丢掉。
@@ -6717,7 +6982,6 @@ const blastImageModules = import.meta.glob('../animations/animation_6/images/*.p
   query: '?url&no-inline',
   import: 'default',
 }) as Record<string, string>;
-import battlefieldPresetRaw from '../animations/animation_7/preset.txt?raw';
 /* 大战场弹窗动画的位图素材(animations/animation_7/images/*.png):
  * 与黑潮爆破同一套做法 —— 数据里是相对路径(u:"images/" + p:"167.png"),站点产物里没有那个目录,
  * 必须按静态资源打包再改写地址(见 ensureBattlefieldData)。同目录的 .gif/.mp4 是 AE 视频图层素材,
@@ -6756,7 +7020,6 @@ const itemSearchImageModules = import.meta.glob('../animations/animation_10/imag
 /* 任务弹窗动画自带的哈夫币图标:JSON 里是相对路径(u:"images/", p:"MallIcon_HafuCoins.png"),
  * 站点里没有 images/ 目录,必须把它按静态资源打包后改写资源地址(见 ensureMissionData)。
  * 它同时是「图标选择」列表里的默认/内置图标,所以这里导入一次、两处共用。 */
-import missionIconUrl from '../animations/animation_4/images/MallIcon_HafuCoins.png?url';
 
 /* 任务弹窗动画的「图标选择」列表:用 animations/animation_4/icon/ 下的图标(MallIcon_*.png),
  * 与 animations/animation_2/icon/ 的干员技能图标分开 —— 两套动画的图标素材不同,不能混在同一个列表里。
@@ -9370,6 +9633,224 @@ iconFile.addEventListener('change', () => {
   reader.readAsDataURL(file);
 });
 
+/* ---------- 音效:上传 / 试听 / 音量 ----------
+ * 一张卡片回答三件事:现在用的是哪段音效、能不能换一段、它有多响。
+ *
+ * 平台差异只在这三处(其余逻辑完全共用):
+ *   · 入口:桌面除了点选还能把文件拖进卡片;手机只有系统文件选择器
+ *     (accept 里**不写 capture**,写了安卓会跳相机,用户就选不到音乐了)。
+ *   · 体积上限:手机 8MB / 桌面 24MB —— 解码后的 PCM 是原文件的十倍量级,
+ *     旧机上"30MB 的音频"光解码峰值就能把标签页顶掉。
+ *   · 文案:手机的说明里不出现"拖进来"。
+ * 同一个 Blob URL 同时喂预览与导出,同一份 audioGain 同时管两边的音量 —— 只有一条口径。 */
+let audioPreviewNode: AudioBufferSourceNode | null = null;
+let audioPreviewGain: GainNode | null = null;
+/** 连续选文件的竞态保护:后一次选择必须顶掉前一次还在解码的结果 */
+let audioLoadSeq = 0;
+
+function audioSizeLimit(): number { return IS_MOBILE ? 8 * 1024 * 1024 : 24 * 1024 * 1024; }
+function audioTimeText(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0:00';
+  const s = Math.round(sec);
+  return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
+}
+function audioSizeText(bytes: number): string {
+  if (!bytes) return '';
+  return bytes >= 1024 * 1024
+    ? (bytes / 1048576).toFixed(1) + 'MB'
+    : Math.max(1, Math.round(bytes / 1024)) + 'KB';
+}
+function audioDisplayName(name: string): string {
+  return (name || '音效').replace(/\.[^.]+$/, '').slice(0, 40) || '音效';
+}
+
+function stopAudioPreview(): void {
+  const node = audioPreviewNode;
+  const gain = audioPreviewGain;
+  audioPreviewNode = null;
+  audioPreviewGain = null;
+  if (node) {
+    try { node.onended = null; node.stop(); } catch { /* 已经播完了 */ }
+    try { node.disconnect(); } catch { /* 忽略 */ }
+  }
+  if (gain) { try { gain.disconnect(); } catch { /* 忽略 */ } }
+}
+
+/** 卡片读数。切动画 / 上传 / 恢复内置 / 改音量之后都要调一次(它自己不做任何动画)。 */
+function syncAudioUI(): void {
+  if (!audioSection) return;
+  const user = userAudioOf(currentAnimKey);
+  const builtin = builtinAudioUrlOf(currentAnimKey);
+  audioBadge.textContent = user ? '自定义' : builtin ? '内置' : '无音效';
+  audioBadge.classList.toggle('is-user', !!user);
+  audioName.textContent = user
+    ? user.name
+    : builtin ? (animDef(currentAnimKey)?.label ?? '') + ' · 出厂音效' : '这套动画出厂没有音效';
+  audioMeta.textContent = user
+    ? [audioTimeText(user.duration), audioSizeText(user.size)].filter(Boolean).join(' · ')
+    : '';
+  audioCount.textContent = user ? '· 自定义' : builtin ? '· 内置' : '· 无';
+  btnAudioReset.hidden = !user;
+  btnAudioTry.disabled = !(user || builtin);
+  btnAudioTry.textContent = audioPreviewNode ? '停止' : '试听';
+  audioGainRange.value = String(Math.round(audioGain * 100));
+  audioGainVal.textContent = Math.round(audioGain * 100) + '%';
+  syncRangeFill(audioGainRange);
+  audioDrop.classList.toggle('is-user', !!user);
+  const mb = Math.round(audioSizeLimit() / 1048576);
+  audioNote.textContent = IS_MOBILE
+    ? '支持 MP3 / WAV / M4A / OGG,不超过 ' + mb + 'MB;点「上传音效」从系统文件里选。'
+    : '支持 MP3 / WAV / M4A / OGG / FLAC,不超过 ' + mb + 'MB;也可以把文件直接拖进这张卡片。';
+}
+
+/** 上传一段音效:解码(顺带量出时长)→ 存进内存 → 写进数据 → 重建预览实例 */
+async function setUserAudioFromFile(file: File | null | undefined): Promise<void> {
+  if (!file) return;
+  /* 类型判定放宽到扩展名:部分安卓文件选择器给的 MIME 是 application/octet-stream,
+   * 甚至空串(实测 MIUI / ColorOS 上 .m4a 就是这样),只看 type 会把正常文件挡掉。 */
+  const okType = /^audio\//i.test(file.type) || /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|weba)$/i.test(file.name);
+  if (!okType) { setStatus('不是音频文件:请选 MP3 / WAV / M4A / OGG', true); return; }
+  const limit = audioSizeLimit();
+  if (file.size > limit) {
+    setStatus('音效文件太大(' + audioSizeText(file.size) + '):上限 ' + Math.round(limit / 1048576) + 'MB', true);
+    return;
+  }
+  const seq = ++audioLoadSeq;
+  const url = URL.createObjectURL(file);
+  const name = audioDisplayName(file.name);
+  setStatus('正在解码音效「' + name + '」…');
+  /* 解码同时把 AudioBuffer 塞进缓存(decodeAudioAsset 的副作用),预览随后直接复用。
+   * 12s 上限:损坏文件在老 WebView 上 decodeAudioData 可能永不回调。 */
+  const buffer = await new Promise<AudioBuffer | null>((resolve) => {
+    let settled = false;
+    const done = (b: AudioBuffer | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(b);
+    };
+    const timer = window.setTimeout(() => done(null), 12000);
+    void decodeAudioAsset(url).then(done, () => done(null));
+  });
+  if (seq !== audioLoadSeq) { URL.revokeObjectURL(url); return; }
+  if (!buffer) {
+    URL.revokeObjectURL(url);
+    setStatus('这段音频解不开(格式不支持或文件损坏)—— 换一个 MP3 / WAV 试试', true);
+    syncAudioUI();
+    return;
+  }
+  const prev = userAudioOf(currentAnimKey);
+  userAudioByAnim.set(currentAnimKey, { name, url, duration: buffer.duration, size: file.size });
+  if (prev) {
+    audioBufferCache.delete(prev.url);
+    URL.revokeObjectURL(prev.url);
+  }
+  stopAudioPreview();
+  applyAudioToData(currentData);
+  syncAudioUI();
+  setStatus('音效已换成「' + name + '」· ' + audioTimeText(buffer.duration)
+    + '(比画面短的部分自动补静音,长的按画面时长截断)');
+  /* 音频层是实例构建时建的:不重建就听不到新音效。重建保留当前帧与播放状态 */
+  reRenderPreservingState();
+}
+
+/** 丢掉上传的音效,恢复这套动画自带的音效(没有自带音效的动画等于静音) */
+function clearUserAudio(rebuild = true): void {
+  const prev = userAudioOf(currentAnimKey);
+  if (!prev) return;
+  userAudioByAnim.delete(currentAnimKey);
+  audioBufferCache.delete(prev.url);
+  URL.revokeObjectURL(prev.url);
+  stopAudioPreview();
+  applyAudioToData(currentData);
+  syncAudioUI();
+  if (rebuild) reRenderPreservingState();
+  setStatus('已恢复「' + (animDef(currentAnimKey)?.label ?? '当前动画') + '」的出厂音效');
+}
+
+/** 试听:绕过动画,单独把当前音效按当前音量播一遍(再点一次停) */
+async function toggleAudioPreview(): Promise<void> {
+  if (audioPreviewNode) { stopAudioPreview(); syncAudioUI(); return; }
+  const url = activeAudioUrlOf(currentAnimKey);
+  if (!url) return;
+  const ctx = getAudioCtx();
+  if (!ctx) { setStatus('当前环境没有 WebAudio,无法试听(导出仍然会带音轨)', true); return; }
+  if (ctx.state !== 'running') { try { await ctx.resume().catch(() => { /* 下面再判 */ }); } catch { /* 忽略 */ } }
+  const buffer = await decodeAudioAsset(url);
+  if (!buffer) { setStatus('试听失败:这段音频解不开', true); return; }
+  if (ctx.state !== 'running') { setStatus('浏览器还没允许出声:先点一下页面再试听', true); return; }
+  stopAudioPreview();
+  const gain = ctx.createGain();
+  gain.gain.value = audioLevel();
+  const node = ctx.createBufferSource();
+  node.buffer = buffer;
+  node.connect(gain);
+  gain.connect(ctx.destination);
+  node.onended = () => {
+    if (audioPreviewNode !== node) return;
+    audioPreviewNode = null;
+    audioPreviewGain = null;
+    syncAudioUI();
+  };
+  node.start(0);
+  audioPreviewNode = node;
+  audioPreviewGain = gain;
+  syncAudioUI();
+}
+
+audioFile?.addEventListener('change', () => {
+  const file = audioFile.files?.[0];
+  audioFile.value = ''; // 允许重复选同一个文件(换回上一版很常见)
+  void setUserAudioFromFile(file);
+});
+btnAudioTry?.addEventListener('click', () => void toggleAudioPreview());
+btnAudioReset?.addEventListener('click', () => { clearUserAudio(); });
+
+/* 音量:input 只改内存与增益(预览当场变),change 才落盘 —— 拖动过程中不写 localStorage */
+audioGainRange?.addEventListener('input', () => {
+  audioGain = clampAudioGain(Number(audioGainRange.value) / 100);
+  audioGainVal.textContent = Math.round(audioGain * 100) + '%';
+  if (audioPreviewGain) audioPreviewGain.gain.value = audioLevel();
+  applyAudioGainLive();
+});
+audioGainRange?.addEventListener('change', () => {
+  saveAudioGain();
+  devEvent('audio', 'gain=' + audioGain);
+});
+
+/* 桌面端拖放:从资源管理器把音频直接丢到卡片上。手机没有拖放,这段不会触发。
+ * 必须 preventDefault + stopPropagation —— 图片编辑器的「拖背景图进来」挂在 document 上,
+ * 不吃掉这次事件会被它接走(它会去当图片解析,然后报"不是图片")。 */
+function hasFileDrag(e: DragEvent): boolean {
+  const types = e.dataTransfer?.types;
+  if (!types) return false;
+  return Array.from(types as unknown as string[]).indexOf('Files') >= 0;
+}
+audioDrop?.addEventListener('dragenter', (e) => {
+  if (!hasFileDrag(e)) return;
+  e.preventDefault();
+  audioDrop.classList.add('is-drop');
+});
+audioDrop?.addEventListener('dragover', (e) => {
+  if (!hasFileDrag(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+  audioDrop.classList.add('is-drop');
+});
+audioDrop?.addEventListener('dragleave', (e) => {
+  /* 进出子元素同样会派发 dragleave:只有真的离开卡片才收边 */
+  const to = e.relatedTarget as Node | null;
+  if (!to || !audioDrop.contains(to)) audioDrop.classList.remove('is-drop');
+});
+audioDrop?.addEventListener('drop', (e) => {
+  if (!hasFileDrag(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  audioDrop.classList.remove('is-drop');
+  void setUserAudioFromFile(e.dataTransfer?.files?.[0]);
+});
+
 /* ---------- 预设(大战场弹窗动画) ----------
  * 预设表来自 animations/animation_7/preset.txt(?raw 打包进 JS,不到 1KB)。格式是给人手维护的小 DSL:
  *   preset#1 {
@@ -9646,6 +10127,8 @@ async function switchAnimation(key: string) {
   presetSection.hidden = !hasPresets;
   if (hasPresets) renderBattlefieldPresets();
   else presetList.innerHTML = '';
+  // 音效卡片:每套动画都能换 / 调音量(出厂无声的那几套,上传后会自动补一条音频层)
+  syncAudioUI();
   // 动画时长区块(时长 + 二次扫描开关 + 二次扫描时长):由注册项的 caps.timing 决定
   timingSection.hidden = !def.caps.timing;
   /* 「二次扫描」勾选行单独按 caps.nextScan 显隐 —— 它只是碰巧和时长滑杆放在同一区块里,
@@ -9804,6 +10287,18 @@ function resetAnimEditState(key: string): void {
   /* 弹窗叠加层默认关闭 */
   popupVisible = false;
   if (chkPopup) chkPopup.checked = false;
+  /* 音效:用户上传的那段丢掉(音频只在内存里,重置等于回到出厂那一段),
+   * 音量也回到 100% —— 它跟着这套动画的「音效」一起被重置,不然会出现
+   * "音效回去了、声音还是我调的两倍响"。 */
+  const dropAudio = userAudioByAnim.get(key);
+  if (dropAudio) {
+    userAudioByAnim.delete(key);
+    audioBufferCache.delete(dropAudio.url);
+    URL.revokeObjectURL(dropAudio.url);
+  }
+  stopAudioPreview();
+  audioGain = 1;
+  saveAudioGain();
   /* 注册项里的「默认时长」只在首次载入时套用一次:重置 = 重新首次载入 */
   defaultDurationApplied.delete(key);
   /* 拖着时长滑杆还没结算的那次防抖:不清掉的话 200ms 后会把刚重置的数据再改一次 */
@@ -10081,7 +10576,20 @@ type RenderLogFrameDetail = {
   useRaster: boolean;
 };
 
-const RENDER_LOG_MAX_LINES = 400;        // 最长保留行数:足够回看,又不会把 DOM 撑大
+const RENDER_LOG_MAX_LINES = 400;        // 事件行(非帧行)的保留上限:足够回看,又不会把 DOM 撑大
+/* 帧行单独限量:一帧一条,609 帧的导出光帧行就 600+ 条。以前只按总量从头部删,
+ * 长导出会先把 SYS / SPEC / CODEC / INIT / LEGEND 这些"这次到底跑的是哪条路"的事件行删干净 ——
+ * 复制出来的日志第一行直接从半路的 FRAME 开始,系统层那几条全没了。现在先丢最早的帧行,事件行留住。 */
+const RENDER_LOG_MAX_FRAMES = 120;
+/* 复制成纯文本时的等级列:取值就是日志行的 data-level(见 style.css 里按等级上色的那几条),
+ * 顺序按严重度排,复制出来的头里会原样列一遍。 */
+const RENDER_LOG_LEVEL_TEXT = ['DIM', 'INFO', 'FRAME', 'STAGE', 'OK', 'WARN', 'ERROR'];
+const RENDER_LOG_LEVEL_LABEL: Record<string, string> = {
+  dim: 'DIM', info: 'INFO', frame: 'FRAME', stage: 'STAGE', ok: 'OK', warn: 'WARN', error: 'ERROR',
+};
+function renderLogLevelText(level: string | undefined): string {
+  return (level && RENDER_LOG_LEVEL_LABEL[level]) || 'INFO';
+}
 /* 日志写进 DOM ≠ 用户看到:主线程不让出事件循环,浏览器就不会重绘。导出循环原来每 12 帧
  * 才让一次(约 0.5s 跳一大段),日志看起来是"一卡一卡"的。这里按**时间**让路:
  * 距上次让出超过 100ms 就再让一次 —— 约 8-10 次/秒的可见刷新,而且帧很慢时不会
@@ -10146,9 +10654,7 @@ function renderLogAppend(tag: string, message: string, level: RenderLogLevel = '
   msg.title = message;
   line.append(time, tagEl, msg);
   body.append(line);
-  while (body.childElementCount > RENDER_LOG_MAX_LINES) {
-    body.firstElementChild?.remove();
-  }
+  trimRenderLog(body);
   if (follow) body.scrollTop = body.scrollHeight;
   /* 同一条渲染器日志也镜像进开发者日志(来源 render)。
    * 为什么要镜像:浮层里的渲染器日志只在导出时可见、导出结束就没了,而"导出为什么慢/为什么降级"
@@ -10161,9 +10667,24 @@ function renderLogAppend(tag: string, message: string, level: RenderLogLevel = '
 }
 
 
+/** 超量时的裁剪顺序:先丢最早的**帧行**,再动总上限。
+ *  帧行是一帧一条的流水(609 帧的导出能写 600+ 行),丢掉最早的几帧对回看没有损失;
+ *  事件行(SYS / SPEC / CODEC / INIT / AUDIO / MUX / 降级 …)才是"这次跑的是哪条路",
+ *  从头部一律删会把这些先删掉,复制出来的日志就只剩半路的帧行。 */
+function trimRenderLog(body: HTMLElement) {
+  const frames = body.querySelectorAll<HTMLElement>('.render-log-line[data-level="frame"]');
+  for (let i = 0; i < frames.length - RENDER_LOG_MAX_FRAMES; i += 1) frames[i].remove();
+  while (body.childElementCount > RENDER_LOG_MAX_LINES) {
+    const first = body.firstElementChild;
+    if (!first || body.childElementCount <= 1) break;
+    first.remove();
+  }
+}
+
 /* ---------- 渲染器日志的复制 ----------
  * 用户排障时最需要的就是这一份:有规格头(格式 / 尺寸 / fps / 帧数 / 备注)+ 每行
- * 「时间 标签 消息」,粘进聊天里就能看出卡在哪一步、降级到哪条路。
+ * 「时间 等级 标签 消息」,粘进聊天里就能看出卡在哪一步、降级到哪条路;
+ * 每一行都带等级(用户要求:复制出来的要是**所有层级**,不能只有 WARN / ERROR 有标记)。
  * 直接读 DOM 里的行而不是另存一份数组:日志行本来就是唯一真相(有滚动上限,保留的正是用户看得到的那些)。
  * 剪贴板在安卓 WebView 上可能不存在(非安全上下文),所以带 execCommand 兜底。 */
 function buildRenderLogText(): string {
@@ -10173,6 +10694,9 @@ function buildRenderLogText(): string {
     'spec ' + (exportFormatTag.textContent || '—'),
     'frame ' + (renderLogFrame.textContent || '—') + ' · state ' + (renderLogState.textContent || '—')
       + ' · elapsed ' + (renderLogElapsed.textContent || '—'),
+    /* 列说明:每行 = 时间 等级 标签 消息。等级就是日志窗口里用颜色区分的那些层级,
+     * 复制成纯文本后只能靠这一列看出来(以前只给 WARN / ERROR 打标记,其余层级在文本里是隐形的)。 */
+    'cols time level tag message · level = ' + RENDER_LOG_LEVEL_TEXT.join(' / '),
     '----',
   ];
   const lines: string[] = [];
@@ -10181,11 +10705,13 @@ function buildRenderLogText(): string {
     const time = el.querySelector('.rl-time')?.textContent ?? '';
     const tag = el.querySelector('.rl-tag')?.textContent ?? '';
     const msg = (el.querySelector('.rl-msg') as HTMLElement | null)?.textContent ?? '';
-    // 等级保留成一个可读标记:WARN / ERROR 才好被 grep 出来
-    const level = el.dataset.level && el.dataset.level !== 'info' && el.dataset.level !== 'dim' && el.dataset.level !== 'frame'
-      ? '[' + String(el.dataset.level).toUpperCase() + '] '
-      : '';
-    lines.push(time + ' ' + tag + ' ' + level + msg);
+    /* 每一行都写等级(见 RENDER_LOG_LEVEL_TEXT):以前只有 WARN / ERROR 有标记,
+     * 其余层级在文本里完全隐形,复制出来看不出哪条是系统层、哪条是阶段、哪条是逐帧。
+     * 等级固定 5 列、标签固定 7 列,粘进等宽字体里仍然对齐;标签与等级同名时(例:STAGE 行)
+     * 只写一次,免得出现「STAGE STAGE」。 */
+    const level = renderLogLevelText(el.dataset.level);
+    const tagCol = tag && tag !== level ? tag.padEnd(7) : '';
+    lines.push(time + ' ' + level.padEnd(5) + ' ' + tagCol + msg);
   }
   return head.concat(lines).join('\n');
 }
@@ -11268,10 +11794,11 @@ async function runWebCodecsExport(
   }
 }
 
-/* 音频来源:按当前动画返回其音频文件(已打包进网站),不再使用 JSON 内嵌音频 */
+/* 音频来源:当前动画该用的音效地址 —— 用户上传的自定义音效优先,其次打包的出厂音效。
+ * 预览与三条导出路(MP4 / AVI / 兼容录制)都从这里取,只有一处口径。
+ * 注意返回的可能是 blob:(用户上传的那份只在本次会话活着),别拿去持久化。 */
 function findAudioAsset(): string | null {
-  const def = ANIMATIONS.find((a) => a.key === currentAnimKey);
-  return def?.audioUrl ?? null;
+  return activeAudioUrlOf(currentAnimKey);
 }
 
 /* 音频相关的超时上限。音轨只是画面之外的附加物:拿不到就当「这段导出没有音轨」,
@@ -11652,11 +12179,14 @@ async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame:
           sample: (planar: Float32Array, off: number, n: number) => {
             // f32-planar 是「按通道连续」排布:第 c 通道第 i 个采样在 planar[c * n + i]
             // (n = 本帧样本数,不是缓冲区容量),写成交错布局会被解成噪声
+            // 音量:出厂校准 × 用户增益(与预览同一个数);超出音频长度补静音。
+            // 削顶到 ±1:用户把音量推到 200% 时,浮点越界会被 AAC 编码器当静音/爆音处理。
+            const level = audioLevel();
             for (let c = 0; c < numCh; c++) {
               const ch = audioChannels[c];
               for (let i = 0; i < n; i++) {
                 const s = off + i < ch.length ? ch[off + i] : 0;
-                planar[c * n + i] = s * AUDIO_VOLUME; // 超出音频长度补静音
+                planar[c * n + i] = Math.max(-1, Math.min(1, s * level));
               }
             }
           },
@@ -12192,26 +12722,8 @@ function h264Strf(w: number, h: number, avcC: Uint8Array<ArrayBuffer>): Uint8Arr
   return strf;
 }
 
-/* ImageData(RGBA,自上而下) → DIB 帧(BGRA,自下而上,保留 alpha)
- * 注意:输出为【预乘 alpha】——Windows/DirectShow 生态(PotPlayer 等)按
- * premultiplied 语义合成 alpha,straight 数据会被误渲染为不透明亮色。 */
-function rgbaToBgraBottomUp(img: ImageData, w: number, h: number): Uint8Array<ArrayBuffer> {
-  const src = img.data;
-  const out = new Uint8Array(w * h * 4);
-  const rowBytes = w * 4;
-  for (let y = 0; y < h; y++) {
-    const s = y * rowBytes;
-    const d = (h - 1 - y) * rowBytes;
-    for (let x = 0; x < rowBytes; x += 4) {
-      const a = src[s + x + 3];
-      out[d + x] = Math.round((src[s + x + 2] * a) / 255);     // B(预乘)
-      out[d + x + 1] = Math.round((src[s + x + 1] * a) / 255); // G(预乘)
-      out[d + x + 2] = Math.round((src[s + x] * a) / 255);     // R(预乘)
-      out[d + x + 3] = a;
-    }
-  }
-  return out;
-}
+/* ImageData(RGBA)→ DIB 帧(BGRA,自下而上)。实现与理由见 src/avi-frame.ts:
+ * 单独成模块是为了让 tools/check-avi-alpha.mjs 能直接测「alpha 是否直通、行序是否翻转」。 */
 
 /* MJPEG 压缩 AVI(体积小,不含 alpha,用于带背景色的导出) */
 function buildAviMjpeg(w: number, h: number, fr: number, jpegFrames: Uint8Array<ArrayBuffer>[], pcm16: Uint8Array<ArrayBuffer>, numCh: number, audioRate: number): Blob {
@@ -12242,13 +12754,14 @@ async function buildPcm16(data: any, totalFrames: number, fr: number): Promise<{
   if (numCh > 0) {
     pcm16 = new Uint8Array(audioFrames * numCh * 2);
     const dv = new DataView(pcm16.buffer);
+    const level = audioLevel();
     for (let c = 0; c < numCh; c++) {
       const ch = audioChannels![c];
       for (let i = 0; i < audioFrames; i++) {
         const s = i < ch.length ? Math.max(-1, Math.min(1, ch[i])) : 0;
-        // 浮点 -1..1 → int16:先 clamp(素材本身可能轻微过载)再乘 AUDIO_VOLUME(0.3,与预览音量一致),
-        // 最后乘 32767 而不是 32768,避免 +1.0 溢出成反向的负值
-        dv.setInt16((i * numCh + c) * 2, Math.round(s * AUDIO_VOLUME * 32767), true);
+        // 浮点 -1..1 → int16:先 clamp(素材本身可能轻微过载)再乘"出厂音量 × 用户增益"
+        // (与预览同一个数),最后乘 32767 而不是 32768,避免 +1.0 溢出成反向的负值
+        dv.setInt16((i * numCh + c) * 2, Math.round(s * level * 32767), true);
       }
     }
   }
@@ -12478,12 +12991,14 @@ async function buildRecorderAudioTrack(audioUrl: string | null, durationSec: num
     if (!pcm || !pcm.length) return null;
     const frames = Math.max(1, Math.round(durationSec * rate));
     const buffer = ctx.createBuffer(pcm.length, frames, rate);
+    // 与预览 / MP4 / AVI 同一条音量规则(audioLevel() = 出厂 0.3 × 用户增益),
+    // 录制出来才不会比其它导出更响
+    const level = audioLevel();
     for (let c = 0; c < pcm.length; c++) {
       const dst = buffer.getChannelData(c);
       const src = pcm[c];
-      // 与预览 / MP4 / AVI 同一条音量规则(AUDIO_VOLUME = 0.3),录制出来才不会比其它导出更响
       const n = Math.min(src.length, frames);
-      for (let i = 0; i < n; i++) dst[i] = src[i] * AUDIO_VOLUME;
+      for (let i = 0; i < n; i++) dst[i] = Math.max(-1, Math.min(1, src[i] * level));
     }
     const dest = ctx.createMediaStreamDestination();
     const node = ctx.createBufferSource();
@@ -13877,7 +14392,7 @@ async function exportVideo() {
   });
   const warn = wantTransparent
     ? '透明 AVI 为无压缩编码,预计文件约 ' + fmtSize(transparentEstimate ? transparentEstimate.bytes : dibBytes)
-      + ';已采用预乘 alpha(premultiplied),与 PotPlayer/Windows 渲染语义一致,半透明组件可正常显示。导出期间请勿关闭页面。'
+      + ';alpha 直通(未预乘),AE / PR 里按 Straight (Unmatted) 解释。注意:系统播放器与剪映不认 AVI 的 alpha,只会显示黑底 —— 这不是导出失败。导出期间请勿关闭页面。'
       + (useRaster ? ' 本段需逐帧光栅化(画面才和预览一致),导出时间会比平时长一些。' : '')
     : (rasterMobileWarn ?? rasterDeskWarn);
   /* 导出开始是日志页里最该有的一条:远程排障时先确认"当时用的什么规格、多少帧、是否含弹窗"。
@@ -14993,7 +15508,13 @@ async function bootApp() {
   await ensureExtractionData();
   // 等待期间用户可能已切换到位置暴露动画:由 switchAnimation 负责加载,跳过默认加载
   if (currentAnimKey === 'extraction' && bootAnimation) {
-    void loadData(bootAnimation, '撤离动画');
+    /* loadData 里有一段在 try 之外(字体注册),它 reject 时没有任何地方收掉加载层 ——
+     * 表现就是「一直停在加载页」。这里兜住:收掉加载层、把原因写进状态栏与日志,界面照常可用。 */
+    void loadData(bootAnimation, '撤离动画').catch((err: unknown) => {
+      hideAppLoading(96);
+      setStatus('素材加载失败: ' + ((err as Error)?.message ?? String(err)) + ' · 界面仍可继续操作', true);
+      logs.error('启动', '首套动画载入失败', String((err as Error)?.stack || err));
+    });
   }
   /* 弹窗初始化:记录原始状态、渲染编辑列表、定位图标、加载弹窗叠加层(字体就绪后)。
    * 这里必须显式把"当前动画的弹窗数据"落位:popupData 平时由 switchAnimation 赋值,
@@ -15045,9 +15566,9 @@ initMobileUI({
   resetView,
 });
 
-/* ==================== 应用外壳(主页 / 编辑器 / 下载列表 / 关于) ====================
- * 结构在 index.html 的 #appRail 与 #viewHome / #viewAbout,逻辑在 src/app-shell 对应的
- * src/start-screen.ts,桌面样式在 style.css(9.5 节),手机样式在 mobile.css(第 11 节)。
+/* ==================== 应用外壳(主页 / 编辑器 / 下载列表 / 设置) ====================
+ * 结构在 index.html 的 #appRail 与 #viewHome(设置页由功能模块按需创建),逻辑在 src/app-shell
+ * 对应的 src/start-screen.ts,桌面样式在 style.css(9.5 节),手机样式在 mobile.css(第 11 节)。
  *
  * 本文件只负责与编辑器状态有关的三件事:
  *   1) 告诉外壳"当前是哪一套 / 上次是哪一套 / 怎么切过去"(回调);
@@ -15155,3 +15676,22 @@ const appShell = initAppShell({
   },
 });
 void appShell;
+}
+
+/* 组件库就绪 → 升级骨架控件 → 启动模块体。三者顺序不能换(理由见 boot 的注释)。
+ * boot() 抛错时以前会变成一个静默的 unhandledrejection:加载层永远转下去,用户什么也看不到。
+ * 现在交给 index.html 的内联看门狗把原因显示出来(带内核版本与复制诊断)。 */
+fluentReady.then(() => {
+  /* 控件升级只是外观增强:每一步都必须能单独失败,失败就退回原生控件继续启动。
+   * 反例(用户实测,Chromium 83 / Android 10):<fluent-switch> 一被构造就抛
+   * "Cannot read property 'host' of undefined"(ElementInternals.shadowRoot 不存在),
+   * 这里不隔离的话 boot() 一行都不会执行,整机只剩一张「启动失败」面板。
+   * 三层保险:legacy-shim 补 shadowRoot / ui-upgrade 的能力门槛 / 这里的 try。 */
+  try { upgradeSwitches(); } catch (err) { console.warn('[UI] 开关升级失败,保持原生勾选框:', err); }
+  try { upgradeButtons(); } catch (err) { console.warn('[UI] 按钮升级失败,保持原生按钮:', err); }
+  boot();
+}).catch((err: unknown) => {
+  console.error('[BOOT] 启动失败', err);
+  const report = (window as unknown as { __DFAE_BOOT_FAIL__?: (reason: string) => void }).__DFAE_BOOT_FAIL__;
+  if (typeof report === 'function') report('启动失败:' + ((err as Error)?.message ?? String(err)));
+});

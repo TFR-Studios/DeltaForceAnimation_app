@@ -42,6 +42,28 @@ html[data-ui='mobile'] {
   --m-safe-b: env(safe-area-inset-bottom, 0px);
   --m-safe-l: env(safe-area-inset-left, 0px);
   --m-safe-r: env(safe-area-inset-right, 0px);
+  /* ---------- 浮动胶囊底栏(第 11 节)----------
+   * 底栏不再是"挤在页面下面的一条",而是浮在内容之上的胶囊。几个量必须在这里定义
+   * (而不是写在 .rail 上):页面 / 面板的底部留白要用它们算,而它们不是 .rail 的子孙。
+   *   --m-bar-inset  胶囊离屏幕底边的距离。取 max(安全区, 12px):WebView 若是
+   *                  edge-to-edge 而 env() 报 0,胶囊会正好压在系统手势条上 ——
+   *                  那几十像素的点击会被系统吃掉(表现是"按钮看得见、点了没反应")。
+   *   --m-pill-h     胶囊高度。iOS 26 浮动标签栏实测 62,这里取 60:320px 宽上
+   *                  五格 + 折叠钮 + 两侧 16px 内距才刚好够 44px 的触屏下限;
+   *                  横屏矮窗口再降到 52(见第 9 节的收紧档)。
+   *   --m-nav-lens-h 选中透镜高度 = 胶囊 - 上下各 7,与胶囊同心(圆角同为 pill)。
+   *   --m-status-h   胶囊上方那行状态文字的占位高度。
+   *   --m-nav-clear  内容要给胶囊让出的底部留白 = inset + 胶囊 + 状态行 + 一档呼吸。
+   *                  滚动容器的 padding-bottom 一律用它,最后一行才能滚出来。
+   *   --m-nav-lift   手指按住底栏的进度(0→1),由 src/mobile.ts 的一条临界弹簧写:
+   *                  透镜外扩 16、选中图标放大到 1.16、整条胶囊压深阴影共用它 ——
+   *                  一次按压只有一条曲线,松手半途不会三样各跑各的。 */
+  --m-bar-inset: max(env(safe-area-inset-bottom, 0px), 12px);
+  --m-pill-h: 60px;
+  --m-nav-lens-h: 46px;
+  --m-status-h: 20px;
+  --m-nav-clear: calc(var(--m-bar-inset) + var(--m-pill-h) + var(--m-status-h) + 16px);
+  --m-nav-lift: 0;
   /* 面板左右内边距(含安全区)。把手与芯片条要用它做负边距补偿,
    * 保证「居中」是相对**面板边框盒**而不是相对被内边距挤窄的内容盒 ——
    * 刘海屏横屏时 safe-l 与 safe-r 不相等,用固定值补偿会让把手偏掉。 */
@@ -58,7 +80,10 @@ html[data-ui='mobile'] {
 html[data-ui='mobile'],
 html[data-ui='mobile'] body {
   /* dvh 而不是 vh:移动端浏览器地址栏收放时 vh 会跳,舞台跟着跳一下很难看 */
+  /* 兜底:Chromium < 108 不认 dvh,少了这行手机壳的高度会塌成 auto */
+  height: 100vh;
   height: 100dvh;
+  max-height: 100vh;
   max-height: 100dvh;
 }
 
@@ -146,7 +171,7 @@ html[data-ui='mobile'] .theme-switch { margin-left: 0; }
 html[data-ui='mobile'] .theme-btn::before {
   content: '';
   position: absolute;
-  inset: -8px 0;
+  top: -8px; right: 0; bottom: -8px; left: 0;
   border-radius: inherit;
 }
 
@@ -229,6 +254,8 @@ html[data-ui='mobile'] .m-tool {
   padding: 0 14px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-pill);
+  /* 兜底底色:Chromium < 111 不认 color-mix,少了这一行按钮会变成透明玻璃板 */
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 92%, transparent);
   color: var(--text);
   backdrop-filter: blur(8px);
@@ -277,6 +304,7 @@ html[data-ui='mobile'] .m-zoom-badge {
   display: grid;
   place-items: center;
   border-radius: var(--r-pill);
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 84%, transparent);
   border: 1px solid var(--line);
   color: var(--text-2);
@@ -396,7 +424,10 @@ html[data-ui='mobile'] .side-panel {
   border-left: none;
   border-top: 1px solid var(--line);
   border-radius: var(--r-lg) var(--r-lg) 0 0;
-  padding: 0 var(--m-pad-r) calc(var(--sp-4) + var(--m-safe-b)) var(--m-pad-l);
+  /* 底部留给浮动胶囊:面板是滚动容器,padding-bottom 让最后一行的内容能滚到胶囊上方
+   * (不给的话,最后一行永远停在胶囊背后 —— 改版前它被"底下还有一条 56px 的栏"挤着,
+   * 现在栏浮起来了,这份留白必须由内容自己补)。 */
+  padding: 0 var(--m-pad-r) var(--m-nav-clear) var(--m-pad-l);
   /* 触屏上不画竖向滚动条:Android 默认是浮层滚动条,滚动时会盖在内容上闪一下;
    * 而"还能不能往下滚"由把手与芯片条下面露出的半行内容交代,不靠滚动条。
    * scrollbar-gutter 兜底:万一某些环境下滚动条占布局宽度,也让它左右对称, */
@@ -573,6 +604,10 @@ html[data-ui='mobile'] .m-tabs .m-tab { min-height: 40px; }
 html[data-ui='mobile'] .side-panel fluent-text-field,
 html[data-ui='mobile'] .side-panel input[type='text'],
 html[data-ui='mobile'] .side-panel textarea { min-height: 38px; }
+/* 音效卡片:上传入口是 <label>(不吃上面那条 button 规则),自己抬到 40px;
+ * 名字行在窄屏上要给文件名留够位置(手机上文件名普遍比桌面长)。 */
+html[data-ui='mobile'] .audio-upload { min-height: 40px; }
+html[data-ui='mobile'] .audio-name { font-size: 13px; }
 
 /* ---------- 6b. 从播放条搬进面板的「播放与导出」控件 ----------
  * 它们在桌面是 .transport 里的行内控件,搬进竖排面板后需要自己的一份排版规则。
@@ -612,14 +647,43 @@ html[data-ui='mobile'] .m-ctrl .export-hint {
   line-height: 1.6;
 }
 
-/* ---------- 7. 状态栏 ---------- */
-
+/* ---------- 7. 状态栏 ----------
+ * 桌面端它是窗口底边那条通栏;手机端底边给了浮动胶囊,于是它变成**胶囊上方的一行说明**:
+ * 固定定位、透明底、不吃点击(pointer-events:none),只在编辑器页出现(见第 11 节末尾)。
+ * 为什么不是"在文档流里排在胶囊上面":那样它又要在底边占掉 30px,内容高度白丢;
+ * 而"浮着的一行小字"正是它在手机上该有的体量 —— 读一眼,不占位。 */
 html[data-ui='mobile'] .statusbar {
-  min-height: calc(var(--statusbar-h) + var(--m-safe-b));
-  height: auto;
-  padding: 6px var(--m-pad-r) calc(6px + var(--m-safe-b)) var(--m-pad-l);
-  font-size: 11.5px;
+  position: fixed;
+  left: calc(var(--m-safe-l) + 12px);
+  right: calc(var(--m-safe-r) + 12px);
+  bottom: calc(var(--m-bar-inset) + var(--m-pill-h) + 4px);
+  z-index: 29;
+  height: var(--m-status-h);
+  min-height: 0;
+  justify-content: center;
+  padding: 0 12px;
+  background: transparent;
+  border-top: none;
+  font-size: 10.5px;
+  pointer-events: none;
+  transition: opacity var(--dur-fast) var(--ease);
 }
+/* 它不是"飘在内容上的一行裸字":压在面板上方时裸字会读起来像排版事故。
+ * 于是把底做到内层文字上(而不是整条通栏):宽度跟着文案走,变成一枚小提示条,
+ * 与底下的胶囊同一族(surface 半透明 + 细边 + 轻阴影),不必占满整个宽度。 */
+html[data-ui='mobile'] .statusbar .statusbar-text {
+  max-width: 100%;
+  padding: 0 10px;
+  height: var(--m-status-h);
+  line-height: calc(var(--m-status-h) - 2px);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  border: 1px solid var(--line);
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-1);
+}
+/* 没有消息(初始的「就绪」)时整枚收掉:常态下这一带只有胶囊,不多一层东西 */
+html[data-ui='mobile'] .statusbar[data-m-empty] { opacity: 0; }
 
 /* ---------- 8. 首次进入的手势提示 ---------- */
 
@@ -637,6 +701,7 @@ html[data-ui='mobile'] .m-hint {
   gap: 4px;
   padding: 10px 16px;
   border-radius: var(--r-md);
+  background: var(--surface-2);
   background: color-mix(in srgb, var(--surface-2) 94%, transparent);
   border: 1px solid var(--line);
   box-shadow: var(--shadow-3);
@@ -669,7 +734,8 @@ html[data-ui='mobile'] .m-hint b { color: var(--text); font-weight: 700; }
     border-top: none;
     border-left: 1px solid var(--line);
     border-radius: 0;
-    padding: 0 var(--sp-4) var(--sp-4);
+    /* 停靠时胶囊仍然横在窗口底边,面板同样要给底部留白 */
+    padding: 0 var(--sp-4) var(--m-nav-clear);
     box-shadow: none;
     --m-tabs-h: 42px;
     --m-pad-l: var(--sp-4);
@@ -686,6 +752,12 @@ html[data-ui='mobile'] .m-hint b { color: var(--text); font-weight: 700; }
   }
   html[data-ui='mobile'] .m-grip::before { width: 56px; }
   html[data-ui='mobile'] .side-panel.is-dragging .m-grip::before { width: 72px; }
+
+  /* 停靠模式下舞台一路铺到窗口底边,右下角的悬浮控件(适配 / 缩放读数)会被浮动胶囊压住。
+   * 抬到胶囊上方:横屏时那一簇正好在胶囊右端之上,不与胶囊的折叠钮打架。 */
+  html[data-ui='mobile'] .m-stage-tools {
+    bottom: calc(var(--m-bar-inset) + var(--m-pill-h) + 8px);
+  }
 }
 
 /* 手机上键盘快捷键没有意义(空格/斜杠在触屏上没有对应动作),首屏不占两行 */
@@ -694,10 +766,11 @@ html[data-ui='mobile'] .home-keys { display: none; }
 /* 手机横屏:纵向极度紧张,顶栏 / 时间轴 / 播放条 / 状态栏全部再收一档。
  * 这几行不是凑数 —— 实测 800×450 下不收紧时舞台只剩 151px。 */
 @media (orientation: landscape) and (max-height: 619px) {
-  html[data-ui='mobile'] { --topbar-h: 40px; --m-craft-h: 20px; --statusbar-h: 24px; }
+  /* 纵向只剩 350-450px:胶囊再收一档(48 仍高于 44 的触屏下限),底部留白跟着变小 */
+  html[data-ui='mobile'] { --topbar-h: 40px; --m-craft-h: 20px; --statusbar-h: 24px; --m-pill-h: 52px; --m-nav-lens-h: 42px; }
   html[data-ui='mobile'] .side-panel {
     flex: 0 0 var(--m-side);
-    padding: 0 var(--sp-3) var(--sp-3);
+    padding: 0 var(--sp-3) var(--m-nav-clear);
     --m-tabs-h: 40px;
     --m-pad-l: var(--sp-3);
     --m-pad-r: var(--sp-3);
@@ -718,13 +791,24 @@ html[data-ui='mobile'] .home-keys { display: none; }
   html[data-ui='mobile'] .m-ctrl > label { min-height: 34px; }
 }
 
-/* ---------- 11. 应用外壳:底部标签栏 + 页面(手机 / 平板) ----------
+/* ---------- 11. 应用外壳:浮动胶囊底栏 + 页面(手机 / 平板) ----------
  * 结构与桌面是同一份 DOM(见 index.html 的 .app-body / .rail / .page),这里只改形态:
- *   · 桌面在左边的导航轨 → 手机上变成**底部标签栏**(拇指可达,Android/iOS 的系统惯例);
- *   · 下载列表整项不出现(手机落点是系统相册);
- *   · 页面只有一列,主按钮通栏 48px、次按钮 46px;
- *   · 标签栏高度 58px + 安全区,状态栏在它上面一行。
- * 逻辑仍然共用一份 src/start-screen.ts —— 这里只有样式。 */
+ *   · 桌面在左边的导航轨 → 手机上变成**浮动胶囊**(拇指可达,Android/iOS 的系统惯例);
+ *   · 胶囊浮在内容之上,不再占一条 56px 的行 —— 页面 / 面板的底部改用 padding 让出
+ *     --m-nav-clear,最后一行能滚出来(见第 6 / 11 节里的 clear 规则);
+ *   · 胶囊右端一枚折叠按钮,可以收成一枚 FAB;按钮由 src/mobile.ts 动态创建
+ *     (桌面端一个节点都不建),状态存 localStorage;
+ *   · 下载列表 / 音频 / 图标提取整项不出现(手机落点与能力都不支持);
+ *   · 页面只有一列,主按钮通栏 48px、次按钮 46px。
+ * 逻辑仍然共用一份 src/start-screen.ts —— 这里只有样式。
+ *
+ * 尺寸与动效按 iOS 26 浮动标签栏的实测量级对齐(62pt 胶囊 / 54pt 选项 / 图标框 28pt /
+ * 标签 10pt medium / 选中态是一枚共享 lens,按下一整条临界弹簧驱动多件事):
+ *   · 胶囊高 60 而不是 62:本机中文字号比 iOS 大一号,62 会把 320px 宽上的五格压到
+ *     44px 的触屏下限以下(320 - 32 - 12 - 44 - 4 = 228,五格各 45.6,name 刚好);
+ *   · 左右各留 16 而不是贴边通栏:通栏 + 大圆角读起来是"停靠在底部的条",留出
+ *     两侧空气之后才读得出它是一枚**浮起来**的胶囊(iOS 那边是 21pt);
+ *   · 选中态只有一枚透镜在动,格子自己不做位移动画。 */
 
 /* display:contents 让 .rail / 页面 / 状态栏成为 body 的直接 flex 子项 ——
  * 只有这样才能把标签栏排到**最底部**(状态栏之上是它的上方),
@@ -736,57 +820,139 @@ html[data-ui='mobile'] .layout,
 html[data-ui='mobile'] .page { order: 1; flex: 1 1 auto; min-height: 0; }
 html[data-ui='mobile'] .statusbar { order: 2; }
 
-/* 导航轨 → 底部标签栏:四格等宽,图标在上文字在下 */
+/* 导航轨 → 浮动胶囊:半透明圆角条,浮在内容之上,左右各留 16px
+ *   · position:fixed 而不是占一行:底栏不再挤占内容高度,页面 / 面板用
+ *     padding-bottom: var(--m-nav-clear) 让出它(见第 6 节的 clear 规则);
+ *   · 底色用 --surface 的 84% 混透明 + backdrop-filter:浮起来的东西必须"透出底下是什么",
+ *     否则它看起来就是一条贴在页面上的横杠。84% 而不是更低:再透明就压不住底下的正文,
+ *     文字会从胶囊里"透"上来(改版前 72% + 16px 模糊实测就是这样,读起来很脏);
+ *   · z-index 30:高于页面内容与面板(它们没有更高的自建层),低于所有浮层 / 模态(9000+),
+ *     也不盖住图片编辑器舞台右上角的导出结果卡(那一层在舞台内部,不在底部带里);
+ *   · --m-nav-lift 是"手指按住底栏"的进度(0→1,由 mobile.ts 的一条弹簧写):
+ *     透镜外扩、选中图标放大、胶囊的**壳**整体放大 3.5%(见 ::before)。
+ *
+ * 按住时**整条**(壳 + 图标 + 文字 + 透镜)一起放大 —— 用户要的就是"底栏鼓起来"，
+ * 只放大壳会让内容僵在原地，看起来像盒子漏气。
+ * 不能糊的原因分两件事：
+ *   ① 底色 / 描边 / 阴影 / 模糊必须在 .rail::before 这一层，不能挂在 .rail 上。
+ *      挂在本体上时 .rail 被 backdrop-filter 强制合成为一张纹理，缩放就是放大纹理 → 糊；
+ *      挪到子层之后本体每帧重新光栅化，DSF4 量测字形边缘梯度：静止 p99=121.9 / 按下 122.0，
+ *      即"字是重新画的，不是被放大的"。
+ *   ② 缩放由 JS 每帧写 --m-nav-swell（不是 CSS animation / transition），
+ *      否则浏览器会把它当成一次可合成的变换动画，同样退化回纹理放大。
+ * .rail 因此必须 overflow:visible；透镜的裁剪改由 .rail-items 按"内圈圆角"负责
+ * (半径 = 胶囊高 / 2 - 6，与胶囊同心)，透镜再怎么外扩也不会顶穿圆角。 */
 html[data-ui='mobile'] .rail {
-  order: 3;
+  position: fixed;
+  left: calc(var(--m-safe-l) + 16px);
+  right: calc(var(--m-safe-r) + 16px);
+  bottom: var(--m-bar-inset);
+  z-index: 30;
   flex: none;
   flex-direction: row;
-  width: 100%;
-  /* 底部 inset 取 max(安全区, 12px):WebView 若是 edge-to-edge 而 env() 报 0,
-     底栏就会正好压在系统手势条上 —— 那几十像素的点击会被系统吃掉,
-     表现就是"底栏能看见、点了没反应"。抬 12px 让每一格都落在可点区域里。 */
-  --m-bar-inset: max(env(safe-area-inset-bottom, 0px), 12px);
-  padding: 0 var(--m-safe-r) var(--m-bar-inset) var(--m-safe-l);
-  height: calc(56px + var(--m-bar-inset));
-  /* 保险丝:面板 / 浮层若在底部留了透明命中区(z-index 低于这层),标签栏仍然点得到。
-     30 高于 .layout 与 .side-panel(它们没有自己的 z-index 或更低),低于浮层(9000+)。 */
-  position: relative;
-  z-index: 30;
+  align-items: center;
+  width: auto;
+  height: var(--m-pill-h);
+  padding: 0 6px;
+  background: none;
+  border: none;
+  box-shadow: none;
+  border-radius: var(--r-pill);
+  overflow: visible;
+  /* 整条放大；原点在底边中点 —— 视觉上是"被手指压软、向上鼓了一下"。
+   * 只有等比放大，**没有**整条平移/倾斜:到边时的反馈归透镜的橡皮筋(见 mobile.ts),
+   * 与 iOS 一致。不要给它加 will-change / 不要用 transition 驱动它，
+   * 两者都会让缩放回到"纹理放大"而糊。 */
+  transform: translate(var(--m-nav-pull, 0px, 0px)) scale(var(--m-nav-swell, 1));
+  transform-origin: 50% 100%;
+  /* fill 用 backwards:填满的入场动画会一直替属性兜底,把下面的声明永久压住。
+   * 420ms 而不是 260ms:这么一条 60px 的胶囊"啪"一下到位读起来像贴图加载完了,
+   * 慢下来、末段给一次 1.5px 的回弹,才有"浮上来"的重量(见 m-nav-enter)。 */
+  animation: m-nav-enter 420ms cubic-bezier(0.22, 1, 0.32, 1) backwards;
+}
+/* 胶囊的"壳":只有它跟着按住变大。放大的只有形状,没有字形 —— 这是"不糊"的全部秘密。 */
+html[data-ui='mobile'] .rail::before {
+  content: '';
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 0;
+  /* 兜底:旧内核没有 color-mix 时胶囊必须是实心的,否则底栏会变成一块透明玻璃,
+   * 图标直接压在画面上(实测 Chromium 83 上就是这个样子) */
+  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: var(--r-pill);
   background: var(--surface);
-  border-right: none;
-  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: var(--shadow-2);
+  /* 壳只负责"画",缩放交给 .rail 本体（见上）；它自己必须保持静止，
+   * 否则会被合成器当成独立层缩放，反而把模糊/描边放大成糊边。 */
+  transition: box-shadow 240ms var(--ease), border-color 240ms var(--ease);
+  pointer-events: none;
+}
+/* 按住:壳再压深一档阴影 + 描边提亮。阴影跟着壳一起放大,所以"浮起来"是同一件事。 */
+html[data-ui='mobile'] .rail.is-pressing::before {
+  box-shadow: var(--shadow-3);
+  border-color: color-mix(in srgb, var(--line-accent) 70%, transparent);
+}
+
+/* 手势期间把胶囊的模糊收掉:滚动 / 平移画布时它底下每一帧都在变,
+ * 一层压在动效上的 backdrop-filter 等于每帧重算一次背景模糊。
+ * 换成不透明的同一色,视觉几乎无差,代价归零(与 DESIGN_SPEC 第 9 节的纪律一致:
+ * 常驻模糊只允许留在浮层遮罩上,手势期间收掉压在动态内容上的那一层)。 */
+html[data-ui='mobile'].is-gesturing .rail::before,
+/* 页面滚动期间同理(滚轮 / 手指拖动内容):模糊层下面是每帧都在变的内容,
+ * 一层 backdrop-filter 等于每帧重算一次背景模糊 —— 真机上就是滚动掉帧的主因。
+ * is-scrolling 由 mobile.ts 在 scroll 事件里挂 140ms,停手就还原。 */
+html[data-ui='mobile'].is-scrolling .rail::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--surface);
 }
 html[data-ui='mobile'] .rail-items {
   position: relative;
-  flex: 1;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
   flex-direction: row;
   gap: 0;
+  /* 这里**不能**裁剪:透镜在首末两格按下时会外扩,一旦被这一层的圆角裁掉,
+   * 侧面就变成一条直边(左端最明显,像被切了一刀)。改成不裁,由 JS 把外扩夹在
+   * 内框之内(room),再加上下面"纵向长大"这一路反馈 —— 每一格的按压感就一致了。 */
 }
-/* 选中指示条:一条共享的 2px 条在格子之间滑过去 —— 不是每格自己闪一下。
- * 宽度 = 1/格数、位移 = 序号 × 自身宽度,都由 mobile.ts 写的 CSS 变量决定,
- * 所以过渡只发生在 transform 上(合成层,不触发布局)。方向由序号差自然给出。
- * 首帧不给过渡(等 data-nav-ready):带 ?view=editor 启动时不该看见它从主页滑过来。 */
+/* 选中透镜:一枚共享的圆角块在格子之间滑过去 —— 不是每格自己闪一下(iOS 26 的
+ * "morph"就是这个意思:只有 lens 有位移权,格子只换颜色与字重)。
+ * 浮起来的胶囊里再贴一条 2px 细线是"两条横线叠在一起"(胶囊上沿 + 指示条),
+ * 而围一圈亮描边会变成"框里套框"(那是改版前最刺眼的一处)。
+ * 所以这里只做:一枚浅底 + 一层 20% 的主色内描边 + 一点落影,读起来是"浮起来的一格"。
+ *
+ * 几何**全部**由 src/mobile.ts 的弹簧引擎写入两个变量(相对 .rail-items):
+ *   --m-nav-x    透镜左沿(已是"格子左沿 + 内缩")
+ *   --m-nav-w    透镜宽度(已是"格宽 - 2×内缩")
+ *   --m-nav-lift 按住进度,给外扩/缩放/整条涨缩共用
+ * 绝不要退回 1/格数 的等宽假设:五格 + 中文标签在 320px / 大字号下并不等宽。
+ * CSS 不再挂 transition —— 弹簧要能"被打断、保留速度、被手指拖着走",
+ * transition 只有终点,没有预览。没有 JS 时用等分做首帧兜底(只差一帧) */
 html[data-ui='mobile'] .rail-items::before {
   content: '';
   position: absolute;
-  top: 0;
+  top: 50%;
   left: 0;
-  z-index: 1;
-  /* 位置与宽度由 mobile.ts 按选中格真实 rect 写入(--m-nav-x / --m-nav-w),
-   * 不再用 1/格数 假设等宽 —— 五格 + 中文标签在窄屏/大字号下可能不等宽。 */
-  width: var(--m-nav-w, calc(100% / var(--m-nav-count, 5)));
-  height: 2px;
-  border-radius: 0 0 2px 2px;
-  /* 只在格子中间 40% 画实线:视觉上仍是一小截 2px 条,位移按真实格子走 */
-  background: linear-gradient(90deg,
-    transparent 0 30%,
-    var(--brand) 30% 70%,
-    transparent 70% 100%);
-  transform: translateX(var(--m-nav-x, calc(var(--m-nav-i, 0) * 100%)));
+  z-index: 0;
+  width: max(0px, var(--m-nav-w, calc(100% / var(--m-nav-count, 5) - 12px)));
+  /* 纵向长大:46 → 52。横向受格子宽度限制,首末两格几乎长不动;
+   * 纵向有 14px 余量,每一格都能同样"鼓起来" —— 这是"每一格反馈一致"的关键。 */
+  height: calc(var(--m-nav-lens-h) + var(--m-nav-lift, 0) * 6px);
+  border-radius: var(--r-pill);
+  background: var(--brand-subtle);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--brand) 20%, transparent),
+    0 1px 2px color-mix(in srgb, var(--bg-deep) 45%, transparent);
+  transform: translate3d(var(--m-nav-x, 0px), -50%, 0);
   pointer-events: none;
-}
-html[data-ui='mobile'] .rail-items[data-nav-ready]::before {
-  transition: transform 220ms var(--ease-out);
+  will-change: transform;
 }
 /* 桌面那枚"整行滑块"由 start-screen.ts 只为桌面创建;?ui=mobile 强开桌面壳时它可能也在,
  * 手机上必须让位给顶部指示条,不能留一块盖住底栏的浅色方块。 */
@@ -795,32 +961,49 @@ html[data-ui='mobile'] .rail-items.has-indicator .rail-item { z-index: auto; }
 html[data-ui='mobile'] .rail-items.has-indicator .rail-item.is-active { background: transparent; border-color: transparent; }
 html[data-ui='mobile'] .rail-item {
   position: relative;
+  /* 选中透镜是 ::before(z-index 0),图文必须在它上面 */
+  z-index: 1;
   flex: 1 1 0;
-  /* 五格后必须允许收缩:min-width:auto 会让长标签把格子撑宽,指示条就对不上 */
+  /* 五格后必须允许收缩:min-width:auto 会让长标签把格子撑宽,透镜就对不上。
+   * 320px 宽 + 五格 + 右侧折叠钮 + 16px 内距:每格 45.6px,仍 ≥ 44px 的触屏下限。 */
   min-width: 0;
   height: 100%;
+  /* 命中区下限:胶囊内高 58,格子铺满它;min-height 兜住"矮屏收紧档" */
+  min-height: 44px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
+  /* 3px:图标与标签之间的呼吸。比原来少 1px 是为了给透镜留出上下空气 ——
+   * 内容块(22 + 3 + 标签)在 46 高的透镜里上下各约 4,标签不会贴到透镜下沿。
+   * padding-bottom 2px 把整块内容抬 1px:标签的字身底部有行盒留白,
+   * 只按盒子居中会让视觉重心偏下(透镜看起来"往下坠")。 */
   gap: 3px;
-  padding: 0;
+  padding: 0 2px 2px;
   text-align: center;
   border: none;
-  border-radius: 0;
+  border-radius: var(--r-pill);
   background: transparent;
   font-size: 10.5px;
+  /* 未选中是三级文字(它是标签不是正文),选中才提到主文字 —— 对比度只留一档跳变 */
   color: var(--text-3);
-  overflow: visible; /* 指示条要贴在标签栏顶边,不能被裁 */
-  /* 触屏命中区:整格都是按钮,宽度天然够,高度 56px 也够 */
-  touch-action: manipulation;   /* 去掉 300ms 双击缩放等待,点下去立刻响应 */
+  overflow: hidden; /* 长标签靠省略号收尾,不要顶出胶囊的圆角 */
+  /* 触屏命中区:整格都是按钮,宽度 ≥44px(见上),高度 = 胶囊内高。
+   * touch-action 必须是 none:
+   *   · manipulation 会让浏览器接管**横向**平移 → 一横拖就 pointercancel;
+   *   · pan-y 又会让它接管**纵向**平移 → 手指往上抬一点,系统开始滚动页面,
+   *     同样发 pointercancel,按住的 lift / 缩放当场归零(用户实测就是这个)。
+   * 底栏是一条 60px 高的固定控件,本来就不该由它起手滚页面 —— 全部留给手势自己。 */
+  touch-action: none;
   -webkit-tap-highlight-color: transparent;
   user-select: none;
-  transition: color var(--dur) var(--ease), background-color var(--dur-fast) var(--ease);
+  transition:
+    color var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
 }
 /* 图标在上、文字在下:宿主上的 flex-direction 进不了 Fluent 按钮的 .content,
  * 必须用 ::part(content) 接管(否则是图标与文字并排)。 */
 /* Fluent 按钮的 slot 内容在 shadow DOM 的 .content 里:只改宿主 flex-direction 进不去。
- * 必须同时把 .content 的 align-items 设成 center,否则 19px 图标会贴在文字列左边,
+ * 必须同时把 .content 的 align-items 设成 center,否则 22px 图标会贴在文字列左边,
  * 而文字本身是居中的 —— 看上去就是"图标和文字没有相对居中"。 */
 html[data-ui='mobile'] .rail-item::part(content) {
   flex-direction: column;
@@ -829,15 +1012,19 @@ html[data-ui='mobile'] .rail-item::part(content) {
   gap: 3px;
 }
 html[data-ui='mobile'] .rail-item .bi {
-  width: 19px;
-  height: 19px;
-  /* 按下缩到 0.9、选中抬 1px:都是 transform,同一档收束,不出现两种手感 */
+  width: 22px;
+  height: 22px;
+  /* 颜色跟随格子(一处改色,图文同时变);缩放给"按住 / 选中"两档 */
+  color: inherit;
   transition: transform 160ms var(--ease), color var(--dur) var(--ease);
+  transform-origin: 50% 50%;
 }
 html[data-ui='mobile'] .rail-item:hover { background: transparent; border: none; }
-/* 按下:整格压深一档 + 图标轻微缩小,给"手指已经打中"一个即时反馈(iOS/Android 都这么做) */
-html[data-ui='mobile'] .rail-item:active { background: var(--surface-hover); transform: none; }
-html[data-ui='mobile'] .rail-item:active .bi { transform: scale(0.9); }
+/* 按下:整格轻微一缩 + 图标再收一点,给"手指已经打中"一个即时反馈。
+ * 不铺一块整格的底色:胶囊里已经有一枚透镜,再来一块 58px 的方底
+ * 就是"框里套框"(而且它比透镜高,看着像溢出)。 */
+html[data-ui='mobile'] .rail-item:active { background: transparent; transform: scale(0.94); }
+html[data-ui='mobile'] .rail-item:active .bi { transform: scale(0.88); }
 /* 文字在手机上不参与折叠逻辑:直接恢复常显 */
 html[data-ui='mobile'] .rail-item span {
   max-width: 100%;
@@ -846,21 +1033,241 @@ html[data-ui='mobile'] .rail-item span {
   text-overflow: ellipsis;
   white-space: nowrap;
   opacity: 1;
+  /* 10.5px 的中文靠字重撑住可读性;iOS 那边是 10pt medium / 选中 semibold,
+   * 这里跟着走:字重变化本身就是"选中"的语言之一(不改字号 —— 改字号会让行高抖)。
+   * 行高收到 1.25:默认 1.45 的 15.2px 行盒把内容块撑到 41,透镜里就没有上下空气了。 */
+  font-weight: 500;
+  line-height: 1.25;
+  transition: font-weight 0ms, color var(--dur) var(--ease);
 }
-/* 选中态:手机上不用"实心浅底"那块(会变成一条突兀的色块),只用图文提亮 + 顶部 2px 指示条。
- * 颜色过渡 180ms、指示条 220ms:一个"亮起来"、一个"滑过去",同一组状态变化里两种速度。 */
+/* 选中态:颜色提到主文字 + 字重 600;位移动画归透镜,格子自己不动
+ * (桌面导航轨的"整行滑块"是同一套语言)。 */
 html[data-ui='mobile'] .rail-item.is-active {
   background: transparent;
   border: none;
   color: var(--text);
 }
-/* 选中只提亮,不抬高图标:1px 位移会让选中的图标偏离文字中线 */
-html[data-ui='mobile'] .rail-item.is-active .bi { color: var(--text); transform: none; }
-html[data-ui='mobile'] .rail-item.is-active:active .bi { transform: scale(0.9); }
+html[data-ui='mobile'] .rail-item.is-active span { font-weight: 600; }
+/* 按住:手指落在一个还没选中的格子上,透镜先过去、那一格先接管"选中"的颜色与字重。
+ * 只有**透镜当前压着的那一格**放大 —— is-lifting 由 mobile.ts 写在被按住的那一格上,
+ * 横拖时跟着透镜换手。写成"选中格都放大"会让旧格和新格同时变大(实测很怪)。
+ * data-preview 存在期间,原来的当前页降回未选中档:透镜已经离开它了,再亮着就是
+ * 两格同时在说话(在按下那一帧非常明显)。 */
+html[data-ui='mobile'] .rail-item.is-preview { color: var(--text); }
+html[data-ui='mobile'] .rail-item.is-preview span { font-weight: 600; }
+html[data-ui='mobile'] .rail-items[data-preview] .rail-item.is-active { color: var(--text-3); }
+html[data-ui='mobile'] .rail-items[data-preview] .rail-item.is-active span { font-weight: 500; }
+html[data-ui='mobile'] .rail-item.is-lifting .bi {
+  transform: scale(calc(1 + var(--m-nav-lift, 0) * 0.16));
+}
+/* 切换落定的那一格:图标弹一下、标签从下面 2px 落上来。
+ * 只挂在 is-switching(切页那 420ms 由 mobile.ts 挂),首屏与重排都不重播 ——
+ * 否则每次进出页面都"弹一下",会把真正换页的那一次淹掉。 */
+html[data-ui='mobile'] .rail-items.is-switching .rail-item.is-active .bi {
+  animation: m-nav-icon-pop 420ms cubic-bezier(0.22, 1, 0.32, 1) both;
+}
+html[data-ui='mobile'] .rail-items.is-switching .rail-item.is-active span {
+  animation: m-nav-label-in 300ms var(--ease-out) both;
+}
+/* 落定那一格的图标:原来是 0.84→1.14→0.97→1(380ms),振幅大、三段折线,
+ * 读起来是"弹一下"的生硬感。现在 0.9→1.08→1,两段、420ms、更软的曲线。 */
+@keyframes m-nav-icon-pop {
+  0% { transform: scale(0.9); }
+  46% { transform: scale(1.08); }
+  100% { transform: scale(1); }
+}
+@keyframes m-nav-label-in {
+  0% { opacity: 0.4; transform: translateY(2px); }
+  100% { opacity: 1; transform: none; }
+}
+/* 外壳出现:底栏与页面同一次落位(页面是 160ms 淡入 + 6px,见第 11 节末尾)。
+ * 只播一次、只播 8px,不逐项错峰 —— 它是"外壳出现了",不是一段编排。 */
+/* 外壳进场:从下方 18px 浮上来,62% 就把不透明度走完(后半程只做落位),
+ * 72% 处轻微过冲 1.5px 再落回 —— 这是"弹出来"和"滑上来"的区别。
+ * 只动 .rail 自己:胶囊里的字不缩放,所以不会糊也不会抖。 */
+@keyframes m-nav-enter {
+  0% { opacity: 0; transform: translateY(18px) scale(0.97); }
+  62% { opacity: 1; }
+  72% { opacity: 1; transform: translateY(-1.5px) scale(1.006); }
+  100% { opacity: 1; transform: none; }
+}
+/* ---------- 11a. 胶囊的两种形态:pill(展开)⇄ fab(圆形按钮) ----------
+ * 两个按钮都由 src/mobile.ts 动态创建并挂进 .rail(桌面端一个节点都不建):
+ *   .m-rail-fold  胶囊右端的折叠钮(44×44 命中区)
+ *   .m-rail-fab   收起后的圆钮本身(当前页图标 + 页名),点一下展开
+ * 形态由 .rail 上的 data-nav-mode 决定,CSS 只认属性;状态存 localStorage
+ * (dfae.ui.mobileNav.v1),刷新 / 切页后维持原样。
+ * 展开态的折叠钮是"功能位",不是第五格:iOS 26 的搜索位也是同样处理 ——
+ * 一条与导航同高的分隔线把它和格子分开,读起来才不是"多出来一个箭头"。
+ * 换形态只换几何 + 淡入缩放(宽高是布局属性,不在动效白名单里),
+ * 与系统手势条上的浮动按钮一致;动画只在 data-mode-swap 那 300ms 里播。 */
+html[data-ui='mobile'] .m-rail-fold {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-left: 4px;
+  padding: 0;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    color var(--dur) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+html[data-ui='mobile'] .m-rail-fold::before {
+  content: '';
+  position: absolute;
+  left: -3px;
+  top: 50%;
+  width: 1px;
+  height: 20px;
+  transform: translateY(-50%);
+  background: color-mix(in srgb, var(--line) 72%, transparent);
+  pointer-events: none;
+}
+html[data-ui='mobile'] .m-rail-fold .bi { width: 15px; height: 15px; }
+/* 悬停反馈只挂在"真的有指针、能悬停"的设备上(鼠标 / 触控板)。
+ * 手机上 :hover 是**粘住**的:点折叠钮收起、再点圆钮展开之后,手指的落点又回到
+ * 折叠钮这个位置上,浏览器就把它当成"正在悬停" —— 展开的胶囊右端于是多出一枚
+ * 44px 的圆片,压在分隔线上、还和设置那格的透镜挤在一起(实测必现)。
+ * 触屏没有悬停语义,那里的按下反馈一律交给 :active。 */
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui='mobile'] .m-rail-fold:hover { color: var(--text); background: var(--surface-hover); border-color: var(--line); }
+}
+/* 按住 / 横拖期间不点亮悬停底色:手指只是"经过"折叠钮,不是要按它 */
+html[data-ui='mobile'] .rail.is-pressing .m-rail-fold,
+html[data-ui='mobile'] .rail.is-pressing .m-rail-fold:hover {
+  color: var(--text-3);
+  background: transparent;
+  border-color: transparent;
+}
+html[data-ui='mobile'] .m-rail-fold:active { background: var(--surface-3); transform: scale(0.92); }
+html[data-ui='mobile'] .m-rail-fold:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* 收起后的圆形按钮:铺满收窄后的 .rail(它就是那一枚圆钮) */
+html[data-ui='mobile'] .m-rail-fab {
+  position: absolute;
+  z-index: 1;
+  /* 铺满圆钮的内框(52 外径 - 2×1px 描边 = 50×50 的可点区) */
+  top: 0; right: 0; bottom: 0; left: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: none;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  /* 和格子一样必须是 none:manipulation 会让浏览器把"按住往上/往右带一下"判成平移手势,
+   * 一超过阈值就发 pointercancel,按住的跟手动画当场归零(真机上就是"没有反馈")。 */
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+/* 可点区比视觉圆大 6px:54px 的圆片在真机上并不好瞄,而它是收起后唯一的入口。
+ * 伪元素挂在按钮自己身上 —— 命中还是这个 <button>,视觉不改。 */
+html[data-ui='mobile'] .m-rail-fab::after {
+  content: '';
+  position: absolute;
+  top: -6px; right: -6px; bottom: -6px; left: -6px;
+  border-radius: 50%;
+}
+html[data-ui='mobile'] .m-rail-fab-ico {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}
+html[data-ui='mobile'] .m-rail-fab .bi { width: 20px; height: 20px; color: var(--text); }
+html[data-ui='mobile'] .m-rail-fab-text {
+  max-width: 42px;
+  overflow: hidden;
+  color: var(--text-3);
+  /* 与底栏标签同一档(10.5),不新开一个字号 —— 全站字号种类是 ui-perf 的数 */
+  font-size: 10.5px;
+  line-height: 1.1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* 圆钮自身不做位移/缩放:它和壳(.rail::before)是两层,只动圆钮会露出底下那张圆片。
+ * 按住时的位移与放大统一写在 .rail 上(见 .rail.is-fab-pressing)。 */
+html[data-ui='mobile'] .m-rail-fab { transition: background-color var(--dur-fast) var(--ease); }
+/* 按住收起后的圆钮:整颗(壳 + 圆钮)一起跟手 —— 所以只有一个圆,不会出现两层 */
+/* 按住:整颗(壳 + 圆钮 + 图标 + 页名)跟着手指走一点并放大。
+ * 两条变量由 JS 的弹簧每帧写(src/mobile.ts 的 fabS / fabFrame),**这里绝不能挂
+ * transition** —— 那只有终点:手指拖着走的时候什么都还没发生(以前就是 4px + 140ms,
+ * 真机上等于没有跟手)。松手后由同一条弹簧回位,停稳才摘 is-fab-pressing。 */
+html[data-ui='mobile'] .rail.is-fab-pressing {
+  transform: translate(var(--m-fab-pull, 0px, 0px)) scale(var(--m-fab-scale, 1));
+  transition: none;
+  box-shadow: var(--shadow-2);
+}
+html[data-ui='mobile'] .rail.is-fab-pressing .m-rail-fab { background: var(--surface-hover); }
+/* 图标不再单独缩放:整颗已经按 --m-fab-scale 长大,再叠一层就是双重放大 */
+/* 悬停同上:触屏的 :hover 会粘住,收起态那枚圆钮的悬停底色只能给鼠标 */
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui='mobile'] .m-rail-fab:hover { background: var(--surface-hover); }
+}
+/* 按下交给 .is-pressing(跟手位移 + 1.06):这里不能再写 :active 的缩放,
+ * 否则优先级更高、把跟手位移和放大一起顶掉(实测按下只剩 0.95) */
+html[data-ui='mobile'] .m-rail-fab:active { background: var(--surface-3); }
+html[data-ui='mobile'] .m-rail-fab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* 收起态:整颗胶囊缩成 52px 的圆,贴在右下(拇指自然落点),只留 FAB */
+html[data-ui='mobile'] .rail[data-nav-mode='fab'] {
+  left: auto;
+  right: calc(var(--m-safe-r) + 16px);
+  /* 外径 54 = 52 的可点区 + 两侧各 1px 描边:.rail 是 overflow:hidden,
+   * 写成 52 会让描边吃掉内圈那 2px,实测命中区只剩 50(仍 ≥44,但别再往下收)。 */
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border-radius: var(--r-pill);
+}
+html[data-ui='mobile'] .rail[data-nav-mode='fab'] .rail-items,
+html[data-ui='mobile'] .rail[data-nav-mode='fab'] .m-rail-fold { display: none; }
+html[data-ui='mobile'] .rail[data-nav-mode='fab'] .m-rail-fab { display: flex; }
+/* 换形态的那一刻:进来的那一半缩放落位、出去的整段消失(不叠两层)。
+ * 只在 data-mode-swap 存在时播 —— 否则首屏 applyNavMode 会白播一次。 */
+html[data-ui='mobile'] .rail[data-mode-swap][data-nav-mode='fab'] .m-rail-fab {
+  animation: m-fab-in 320ms cubic-bezier(0.22, 1, 0.32, 1) both;
+}
+html[data-ui='mobile'] .rail[data-mode-swap][data-nav-mode='pill'] .rail-items,
+html[data-ui='mobile'] .rail[data-mode-swap][data-nav-mode='pill'] .m-rail-fold {
+  animation: m-pill-in 300ms cubic-bezier(0.22, 1, 0.32, 1) both;
+}
+/* 圆钮进场同样不用缩放:它的图标 + 页名也是字,缩放会闪 */
+@keyframes m-fab-in {
+  0% { opacity: 0; transform: translateY(8px); }
+  70% { opacity: 1; transform: translateY(-1px); }
+  100% { opacity: 1; transform: none; }
+}
+/* 展开时只做透明度:之前这里带 scale(0.94→1),整排图标文字会跟着缩放,
+ * 看起来就是"抖几下"(缩放会让文字重新采样,还在动)。 */
+@keyframes m-pill-in {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
 html[data-ui='mobile'] .rail-foot { display: none; }
 /* 底部标签栏没有"收起"这个概念;手机端整条 .rail-head 不出现 */
 html[data-ui='mobile'] .rail-head { display: none; }
-html[data-ui='mobile'][data-rail='collapsed'] .rail { width: 100%; }
+/* 桌面那套"收起侧栏"在手机上不成立:胶囊的宽度由 left/right 决定(position:fixed),
+ * 一旦在这里写 width:100%,胶囊会从 left:16px 向右铺满整个视口并溢出屏幕 ——
+ * 实测 390px 下右边缘跑到 402px。这里只保留"文字常显"这一条。 */
 html[data-ui='mobile'][data-rail='collapsed'] .rail-item span { display: inline; }
 /* 手机端没有下载列表这一项(落点是系统相册) */
 html[data-ui='mobile'] #navDownloads { display: none; }
@@ -916,10 +1323,23 @@ html[data-ui='mobile'] .page.is-entering .logs-foot {
  * 手机上还白占 30px。手机上只在编辑器页显示;桌面端保留(它是全窗口的底边)。 */
 html[data-ui='mobile']:not([data-page='editor']) .statusbar { display: none; }
 
+/* 非编辑页没有胶囊上方那行状态文字(第 7 节那条固定状态行只在编辑器页出现),
+ * 底部留白少掉这一档 —— 否则每页末尾都会多出一条说不清来历的空白。 */
+html[data-ui='mobile']:not([data-page='editor']) {
+  --m-nav-clear: calc(var(--m-bar-inset) + var(--m-pill-h) + 16px);
+}
+
+/* 图片编辑器的底部面板同样是滚动容器:页面高度已经铺到窗口底边,
+ * 只有给面板底部留白,它最后几行才不会被胶囊压住(导出结果卡在舞台右上,不受影响)。 */
+html[data-ui='mobile'] .page-image .imged-panel {
+  padding-bottom: var(--m-nav-clear);
+}
+
 /* ---------- 页面内容 ---------- */
 html[data-ui='mobile'] .page-scroll {
   max-width: none;
-  padding: var(--sp-5) var(--m-pad-r) var(--sp-6) var(--m-pad-l);
+  /* 版心留白左右一致(--m-pad-l/r 已含安全区);底部让给浮动胶囊 */
+  padding: var(--sp-5) var(--m-pad-r) var(--m-nav-clear) var(--m-pad-l);
 }
 /* 主页新版是两栏(左边"要干什么"、右边"上次那一套"),980px 以下由 style.css 折成一列;
  * 手机上内容比一屏长,不再垂直居中 —— 居中在内容溢出一屏时会把头部顶出可视区。 */
@@ -1070,6 +1490,9 @@ html[data-ui='mobile'] .logs-filters { padding-right: calc(var(--m-pad-r) + 6px)
 html[data-ui='mobile'] .logs-body {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
   mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
+  /* 列表是这一页唯一的滚动区,底部留白要加在它身上(加在外层 .logs-wrap 上不起作用:
+   * 滚的是 .logs-body,它的内容末尾才需要越出胶囊的高度) */
+  padding-bottom: var(--m-nav-clear);
 }
 html[data-ui='mobile'] .logs-chip {
   flex: none;
@@ -1329,7 +1752,6 @@ html[data-ui='mobile'] .export-file .dw-meta {
   html[data-ui='mobile'] .layout.is-entering {
     animation: none;
   }
-  html[data-ui='mobile'] .rail-items[data-nav-ready]::before,
   html[data-ui='mobile'] .rail-item,
   html[data-ui='mobile'] .rail-item .bi,
   html[data-ui='mobile'] .anim-trigger,
@@ -1337,21 +1759,337 @@ html[data-ui='mobile'] .export-file .dw-meta {
   html[data-ui='mobile'] .theme-btn .bi {
     transition: none;
   }
-  /* 按下/选中的缩放与位移一并取消:状态已经由颜色、指示条位置与 aria-current 表达 */
+  /* 按下/选中的缩放与位移一并取消:状态已经由颜色、透镜位置与 aria-current 表达 */
+  html[data-ui='mobile'] .rail-item:active,
   html[data-ui='mobile'] .rail-item:active .bi,
-  html[data-ui='mobile'] .rail-item.is-active .bi,
-  html[data-ui='mobile'] .rail-item.is-active:active .bi,
-  html[data-ui='mobile'] .theme-btn:active .bi { transform: none; }
-  html[data-ui='mobile'] .rail-items[data-nav-ready]::before { transition: none; }
+  html[data-ui='mobile'] .rail-item.is-lifting .bi,
+  html[data-ui='mobile'] .theme-btn:active .bi,
+  html[data-ui='mobile'] .m-rail-fold:active,
+  html[data-ui='mobile'] .m-rail-fab:active,
+  html[data-ui='mobile'] .rail.is-fab-pressing,
+  html[data-ui='mobile'] .rail.is-fab-pressing .m-rail-fab-ico { transform: none; }
+  /* 整条胶囊按住时的阴影压深不做过渡(状态本身保留:它只说明"按到了") */
+  html[data-ui='mobile'] .rail { animation: none; transition: none; --m-nav-pull: 0px, 0px; }
+  html[data-ui='mobile'] .rail::before { transform: none; transition: none; }
+  /* 换页时那一格图标的弹出、按钮文字的落位、pill ⇄ fab 换形态的缩放:全部瞬时完成 */
+  html[data-ui='mobile'] .rail-items.is-switching .rail-item.is-active .bi,
+  html[data-ui='mobile'] .rail-items.is-switching .rail-item.is-active span,
+  html[data-ui='mobile'] .rail[data-mode-swap] .m-rail-fab,
+  html[data-ui='mobile'] .rail[data-mode-swap] .rail-items,
+  html[data-ui='mobile'] .rail[data-mode-swap] .m-rail-fold {
+    animation: none;
+  }
+  /* 折叠钮与圆形按钮的底色过渡也一并瞬时化(它们只有 120-180ms 的视觉反馈) */
+  html[data-ui='mobile'] .m-rail-fold,
+  html[data-ui='mobile'] .m-rail-fab { transition: none; }
 }
 
 /* 音频提取依赖主进程读 pak / Oodle 解压,手机端没有这套能力,导航项直接不出现。 */
 html[data-ui='mobile'] .rail-item[data-page='audio'] { display: none; }
 /* 图片编辑器在手机端开放:底栏第五格进入 #viewImage,页面内部用手机专用控制条 + 分区 chips。 */
 
-/* 设置入口在桌面导航轨里;手机底栏固定五格,设置从主页的「设置」按钮进入,
- * 不在底栏再挤一格(六格会把中文标签压到不可读)。分组名同理不参与底栏。 */
-html[data-ui='mobile'] .rail-item[data-page='settings'] { display: none; }
+/* 底栏五格(主页 / 编辑器 / 图片 / 日志 / 设置)由导航数据决定 —— 「关于」已并入设置,
+ * 不再是独立一格;六格在 320px 下每格只剩 40px,低于 44px 的触屏下限。
+ * 这里只做两件事:滤掉桌面专属入口、收起分组名(分组只是桌面那列清单的分节)。
+ * 注意:不要给某一格补 display 规则来"恢复显示"。底栏格子的排版(图标在上、文字在下)
+ * 靠 .rail-item 自身的 flex + ::part(content) 实现;写成 display:block 会让图标与
+ * 文字退回行内并排(实测「⚙设置」挤成一行、图标还顶出格子)。隐藏项写 none,
+ * 取消隐藏就是"不命中任何 display 规则"。 */
 html[data-ui='mobile'] .rail-group { display: none; }
 html[data-ui='mobile'] .rail-items { overflow: visible; }
 
+
+/* ============================================================================
+ * 9c. 停靠面板:分区芯片行换行,不再有芯片被裁在面板外
+ * ---------------------------------------------------------------------------
+ * 停靠模式下侧栏宽度只有 --m-side(320):五枚芯片实测 490-535px,一行装不下。
+ * 原来靠 overflow-x:auto + 右缘渐隐"暗示还能滑",但停靠面板是鼠标 / 触屏混用的,
+ * 渐隐遮罩下第 3 枚就已被切掉一半(844×390 实测第 4 枚整枚在面板外),读起来就是
+ * 排版坏了。这里改成换行:row-gap 一行,全部芯片都在可视区内,不需要滑。
+ *
+ * 连带两件事必须一起改,否则会出现新的遮挡:
+ *   ① .m-tabs 不再是固定 --m-tabs-h 高的单行,高度由内容决定(两行 ≈ 96);
+ *   ② 侧栏的 h3 原来是 top: var(--m-tabs-h) 的吸顶标题 —— 芯片条一旦长成两行,
+ *      它就会整块躲进芯片条底下(42 + 34 < 96)。停靠模式下改回静态:吸顶只留
+ *      把手与芯片条这两层,标题跟着内容滚,不会互相盖。
+ * 竖屏底部面板(390×844 / 768×1024 等)不命中这条,芯片本来一行放得下。
+ * 规则写在文件末尾:必须压过第 6 节的芯片基础规则(同特异性,靠顺序取胜)。
+ * ========================================================================== */
+
+@media (orientation: landscape), (min-width: 1024px) {
+  html[data-ui='mobile'] .m-tabs {
+    flex-wrap: wrap;
+    align-content: center;
+    height: auto;
+    min-height: var(--m-tabs-h);
+    padding: 0 var(--m-pad-r) var(--sp-2) var(--m-pad-l);
+    /* 间距与芯片内距各收一档(8 → 6 / 14 → 12):停靠面板只有 320 宽,
+     * 不收的话 5 枚芯片会排成 3 行(实测 157px 高,吃掉面板近四分之一) */
+    gap: 6px;
+    overflow: visible;
+    /* 换行之后没有"右边还有东西",渐隐遮罩必须撤掉,否则最后一枚看着像被切了 */
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  html[data-ui='mobile'] .side-panel h3 {
+    position: static;
+    top: auto;
+  }
+  html[data-ui='mobile'] .m-tabs .m-tab { padding: 0 12px; }
+}
+
+/* ---------- 9d. 停靠模式:预览列给浮动胶囊让位 ----------
+ * 停靠时 .layout 是横向 flex,预览列一路铺到窗口底边;而播放条是它的最后一个子项,
+ * 于是整行落在浮动胶囊底下(1024×768 实测播放条 697-768、胶囊 696-756:完全点不到)。
+ * 侧栏本来就有 --m-nav-clear 的底部内边距,预览列缺这一条。
+ * 限定 min-width:861px:更窄的横屏(844×390)由 style.css 的 <=860 档把预览列
+ * 固定成 58vh,它本来就够不到底边,再塞内边距只会把舞台压扁。 */
+@media (orientation: landscape) and (min-width: 861px), (min-width: 1024px) {
+  html[data-ui='mobile'] .preview-panel {
+    padding-bottom: var(--m-nav-clear);
+  }
+}
+
+/* ---------- 11d. 日志页页头:宽度越过 720 之后也要能折行 ----------
+ * style.css 的折行档写在 @media (max-width: 720px),而手机壳的
+ * .logs-head-actions 在**所有**宽度上都是 width: 100%。于是 721px 以上(平板、
+ * 手机横屏 844×390)页头变成"不折行 + 动作条独占整行":标题被挤到 0 宽、
+ * 副标题一字一行撑到 470px 高,整条工具条与列表被顶出可视区且无处可滚。
+ * 这里只补回折行 —— 720 以下本来就是折行的,390×844 一个像素都不变。 */
+@media (min-width: 721px) {
+  html[data-ui='mobile'] .logs-head { flex-wrap: wrap; }
+}
+
+/* ---------- 11e. 日志页:横屏矮窗整页滚动 ----------
+ * 390-620 高的横屏里,页头 + 类型筛选 + 搜索 + 五个操作按钮 + 列表不可能同时塞下:
+ * 列表只剩 88px 时它的下半截仍然被 .page-logs 的 overflow:hidden 裁掉(实测页底 390、
+ * 列表底 477,那一截永远到不了)。这里让整页成为滚动容器、列表不再自滚 —— 
+ * 代价是工具条会随内容滚走,换来的是"每一项都摸得到"。竖屏与平板不受影响。 */
+@media (orientation: landscape) and (max-height: 619px) {
+  html[data-ui='mobile'] .page-logs { overflow-y: auto; overscroll-behavior: contain; }
+  html[data-ui='mobile'] .logs-wrap { flex: 0 0 auto; }
+  html[data-ui='mobile'] .logs-user-pane,
+  html[data-ui='mobile'] .logs-dev-pane,
+  html[data-ui='mobile'] .logs-stage { flex: 0 0 auto; }
+  html[data-ui='mobile'] .logs-body {
+    flex: 0 0 auto;
+    overflow-y: visible;
+  }
+}
+
+/* ============================================================================
+ * 14. 平板档(min-width 600 且 min-height 600):字号 / 控件 / 版心各放大一档
+ * ---------------------------------------------------------------------------
+ * 问题:手机壳的字阶是按 390 宽的手写体量定的(正文 14 / 副标题 11.5 / 底栏标签 10.5),
+ * 到 768-1024 的平板上正文没变,而首页 hero 仍是 clamp 出来的 34 级 —— 一屏里
+ * "标题很大、正文很小",读起来像把手机放大了一圈。
+ *
+ * 放大只走一条映射(不新造魔法数,全部落在既有的字号种类里):
+ *   10.5 / 11 / 11.5 → 12 / 13      (标签、提示、度量)
+ *   12 / 12.5 / 13   → 13 / 14      (控件、行文、检查器标签)
+ *   13.5 / 14        → 16           (正文)
+ *   15 / 18          → 17 / 20      (区块标题、页标题,与正文保持 1.06 倍以上的落差)
+ *   27               → 34           (hero,与桌面 clamp 的上限同一档)
+ * 控件高度统一 +4:40→44(触屏下限)、44→48、46→50、48→52、52→56;
+ * 胶囊形状的分区芯片与舞台悬浮控件同步(芯片 32/40 → 44,悬浮按钮 44 → 48)。
+ *
+ * 断点用 (min-width: 600px) and (min-height: 600px) 而不是 orientation:
+ * 它精确排除 390×844 与 844×390 两个手机档(宽或高必有一边 < 600),手机观感与
+ * 胶囊几何 / 动效一个像素都不动;1024×768、768×1024、820×1180 全部命中。
+ * 所有规则都带 html[data-ui='mobile'],桌面壳(?ui 缺省)不受影响。
+ * ========================================================================== */
+
+@media (min-width: 600px) and (min-height: 600px) {
+  html[data-ui='mobile'] {
+    /* 版心留白 12 → 16:平板上内容有富余,左右各多 4px 才不像"手机被拉宽" */
+    --m-pad: 16px;
+    /* 状态行文字 12px,高度跟着抬到 24(--m-nav-clear 会自动跟着 +4) */
+    --m-status-h: 24px;
+    /* 顶栏第一行要装下 44px 的动画选择器 */
+    --topbar-h: 52px;
+    --m-craft-h: 26px;
+  }
+
+  /* ---------- 正文与页头 ---------- */
+  html[data-ui='mobile'] body { font-size: 16px; }
+  /* 页标题 18 → 20:与 16 的正文保持 1.25 倍(桌面是 18 / 14 = 1.29) */
+  html[data-ui='mobile'] .page-title { font-size: 20px; }
+  html[data-ui='mobile'] .page-sub { font-size: 13px; }
+
+  /* ---------- 版心:1024 宽上不放任行宽 ----------
+   * 880 + 左右各 16 的留白 = 912,在 1024 上两侧各余 56,读起来是一列而不是"铺满"。 */
+  html[data-ui='mobile'] .page-scroll { max-width: 880px; }
+  html[data-ui='mobile'] .logs-wrap { max-width: 880px; }
+
+  /* ---------- 顶栏 ---------- */
+  html[data-ui='mobile'] .anim-trigger { min-height: 44px; }
+  html[data-ui='mobile'] .craft-note,
+  html[data-ui='mobile'] .craft-note-text { font-size: 12px; }
+  html[data-ui='mobile'] .craft-note-ico { width: 13px; height: 13px; }
+
+  /* ---------- 舞台悬浮控件 ---------- */
+  html[data-ui='mobile'] .m-tool {
+    min-height: 48px;
+    padding: 0 16px;
+    font-size: 13px;
+  }
+  html[data-ui='mobile'] .m-tool svg { width: 18px; height: 18px; }
+  html[data-ui='mobile'] .m-zoom-badge {
+    min-width: 64px;
+    height: 30px;
+    font-size: 13px;
+  }
+
+  /* ---------- 时间轴 / 播放条 ---------- */
+  html[data-ui='mobile'] .timeline .frame { font-size: 12px; }
+  html[data-ui='mobile'] .transport .icon-btn { width: 48px; height: 48px; }
+  html[data-ui='mobile'] .transport .play-btn { width: 56px; height: 56px; }
+  html[data-ui='mobile'] #btnExport { min-height: 52px; font-size: 16px; }
+  html[data-ui='mobile'] .m-settings-btn { min-height: 50px; font-size: 13px; }
+  html[data-ui='mobile'] .m-settings-btn svg { width: 16px; height: 16px; }
+  html[data-ui='mobile'] .timeline input[type='range'],
+  html[data-ui='mobile'] .side-panel input[type='range'] { height: 44px; }
+  html[data-ui='mobile'] input[type='range']::-webkit-slider-thumb { width: 26px; height: 26px; margin-top: -11px; }
+
+  /* ---------- 底部面板 ---------- */
+  html[data-ui='mobile'] .side-head { padding: 8px var(--m-pad-r) 8px var(--m-pad-l); }
+  html[data-ui='mobile'] .btn-reset-all { height: 44px; min-height: 44px; font-size: 14px; }
+  html[data-ui='mobile'] .btn-reset-all .bi { width: 18px; height: 18px; }
+  html[data-ui='mobile'] .side-panel h3 { font-size: 17px; }
+  html[data-ui='mobile'] .m-sec-toggle {
+    min-height: 40px;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
+  /* 检查器里所有可点的行都抬到 44(触屏下限 +4) */
+  html[data-ui='mobile'] .side-panel fluent-button,
+  html[data-ui='mobile'] .side-panel button { min-height: 44px; }
+  html[data-ui='mobile'] :is(.t-color, .s-fill, .s-stroke, .pt-color) { width: 44px; height: 44px; }
+  html[data-ui='mobile'] :is(.hex-input, .t-input) { min-height: 44px; }
+  html[data-ui='mobile'] .side-panel fluent-text-field,
+  html[data-ui='mobile'] .side-panel input[type='text'],
+  html[data-ui='mobile'] .side-panel textarea { min-height: 44px; }
+  html[data-ui='mobile'] .audio-upload { min-height: 44px; }
+
+  /* ---------- 分区芯片(胶囊)---------- */
+  html[data-ui='mobile'] .m-tab {
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 13px;
+  }
+  html[data-ui='mobile'] .m-tabs .m-tab { min-height: 44px; }
+
+  /* ---------- 从播放条搬进面板的控件 ---------- */
+  html[data-ui='mobile'] .m-ctrl > label { min-height: 44px; font-size: 14px; }
+  html[data-ui='mobile'] .m-ctrl .export-hint { font-size: 13px; }
+  html[data-ui='mobile'] .m-ctrl > label > input[type='color'] { width: 48px; height: 38px; }
+
+  /* ---------- 状态行 ---------- */
+  html[data-ui='mobile'] .statusbar { font-size: 12px; }
+
+  /* ---------- 浮动胶囊底栏 ----------
+   * 胶囊本体(高 60 / 透镜 46 / 弹簧写变量)一个像素都不动:透镜几何是 JS 按格子
+   * 真实 rect 写的,动胶囊高度就要连带改透镜内圈,收益抵不上风险。
+   * 这里只把格子里能长大的部分放大:图标 22 → 24、标签 10.5 → 12;
+   * 内容块 = 24 + 3 + 15 = 42,仍在 46 高的透镜里,也仍在中线。 */
+  html[data-ui='mobile'] .rail-item { font-size: 12px; }
+  html[data-ui='mobile'] .rail-item .bi { width: 24px; height: 24px; }
+  html[data-ui='mobile'] .m-rail-fab .bi { width: 22px; height: 22px; }
+  html[data-ui='mobile'] .m-rail-fab-ico { width: 22px; height: 22px; }
+  html[data-ui='mobile'] .m-rail-fab-text { font-size: 12px; }
+  html[data-ui='mobile'] .m-rail-fold .bi { width: 16px; height: 16px; }
+
+  /* ---------- 主页 ----------
+   * 手机是"按钮通栏 48px";平板有 880 的版心,通栏会变成四块 848 宽的白条。
+   * 改成一行放得下几个按钮的自然宽度,主操作仍在最左。 */
+  html[data-ui='mobile'] .home-title { font-size: 34px; line-height: 1.16; }
+  html[data-ui='mobile'] .home-channel { font-size: 13px; }
+  html[data-ui='mobile'] .home-desc { font-size: 16px; line-height: 1.72; }
+  html[data-ui='mobile'] .home-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  html[data-ui='mobile'] .home-primary {
+    width: auto;
+    min-width: 240px;
+    height: 52px;
+    padding: 0 24px;
+    font-size: 16px;
+  }
+  html[data-ui='mobile'] .home-ghost { width: auto; height: 48px; padding: 0 20px; font-size: 14px; }
+  html[data-ui='mobile'] .home-keys { font-size: 12px; }
+  html[data-ui='mobile'] .home-side-kicker { font-size: 12px; }
+  html[data-ui='mobile'] .home-recent-body { padding: 14px 16px; }
+  html[data-ui='mobile'] .home-recent-name { font-size: 16px; }
+  html[data-ui='mobile'] .home-recent-meta { font-size: 13px; }
+  html[data-ui='mobile'] .home-recent-cta { font-size: 13px; }
+  html[data-ui='mobile'] .home-empty { padding: 20px 18px; }
+  html[data-ui='mobile'] .home-empty-title { font-size: 16px; }
+  html[data-ui='mobile'] .home-empty-desc { font-size: 14px; }
+  html[data-ui='mobile'] .home-browse { height: 44px; font-size: 14px; }
+  html[data-ui='mobile'] .home-switch { min-height: 44px; font-size: 13px; }
+  html[data-ui='mobile'] .home-last { font-size: 12px; }
+
+  /* ---------- 关于与更新(设置页里的那张卡)---------- */
+  html[data-ui='mobile'] .about-row { min-height: 60px; }
+  html[data-ui='mobile'] .about-btn { height: 44px; font-size: 14px; }
+  html[data-ui='mobile'] .update-link { height: 44px; font-size: 13px; }
+  html[data-ui='mobile'] .about-device { font-size: 12px; }
+  html[data-ui='mobile'] .about-device-row .about-btn { height: 48px; min-height: 48px; }
+  html[data-ui='mobile'] .about-device-status { font-size: 12px; }
+
+  /* ---------- 设置页(settings-page.css 只服务桌面档,这里抬一档字) ---------- */
+  html[data-ui='mobile'] .settings-page { font-size: 14px; }
+  html[data-ui='mobile'] .settings-page .settings-card-title { font-size: 13px; }
+  html[data-ui='mobile'] .settings-page .settings-label { font-size: 14px; }
+  html[data-ui='mobile'] .settings-page .settings-desc { font-size: 13px; }
+  html[data-ui='mobile'] .settings-page .settings-value { font-size: 13px; }
+  html[data-ui='mobile'] .settings-page .settings-row { min-height: 56px; }
+
+  /* ---------- 图片编辑器:正文 13 → 14(它的版式是自带的宽屏档,只抬字) ---------- */
+  html[data-ui='mobile'] .imged { font-size: 14px; }
+  html[data-ui='mobile'] .imged-title { font-size: 16px; }
+
+  /* ---------- 日志页 ---------- */
+  html[data-ui='mobile'] .logs-state { font-size: 12px; }
+  html[data-ui='mobile'] .logs-chip { height: 44px; padding: 0 15px; font-size: 13px; }
+  html[data-ui='mobile'] .logs-search { height: 44px; }
+  html[data-ui='mobile'] .logs-search input { font-size: 14px; }
+  html[data-ui='mobile'] .logs-btn { height: 44px; font-size: 13px; }
+  html[data-ui='mobile'] .logs-hint { font-size: 13px; }
+  html[data-ui='mobile'] .log-time,
+  html[data-ui='mobile'] .log-tag { font-size: 12px; }
+  html[data-ui='mobile'] .log-lvl { font-size: 12px; }
+  html[data-ui='mobile'] .log-msg { font-size: 14px; }
+  html[data-ui='mobile'] .log-detail pre { font-size: 12px; }
+  html[data-ui='mobile'] .logs-foot { font-size: 12px; }
+
+  /* ---------- 开发者终端 ---------- */
+  html[data-ui='mobile'] .logs-mode-btn { height: 44px; font-size: 13px; }
+  html[data-ui='mobile'] .dev-term-title { font-size: 14px; }
+  html[data-ui='mobile'] .dev-term-meta { font-size: 12px; }
+  html[data-ui='mobile'] .dev-term-btn { height: 34px; font-size: 12px; }
+  html[data-ui='mobile'] .dev-chip { height: 32px; font-size: 12px; }
+  html[data-ui='mobile'] .dev-term-filter { font-size: 12px; }
+  html[data-ui='mobile'] .dev-term-body { font-size: 12px; }
+  html[data-ui='mobile'] .dev-time,
+  html[data-ui='mobile'] .dev-lvl,
+  html[data-ui='mobile'] .dev-src { font-size: 12px; }
+  html[data-ui='mobile'] .dev-detail { font-size: 12px; }
+  html[data-ui='mobile'] .dev-term-prompt input { font-size: 14px; }
+}
+
+
+/* ---------- 16. 旧内核兜底:没有 flex gap(Chromium < 84)----------
+ * 安卓系统 WebView 实测有停在 Chromium 74~86 的机器(见 src/legacy-shim.ts 的说明)。
+ * 那一档没有 flex 容器的 gap:结构不会错位,但相邻控件会**贴在一起** —— 按钮之间 0px、
+ * 芯片之间 0px,读起来像一个控件被切成了两半。这里只给贴住会误读的几组补外边距,
+ * 其余保持原样(缺 gap 只是紧,不是坏)。探测写在 index.html 的内联脚本里(html[data-gap])。 */
+html[data-gap='0'] .transport > * + * { margin-left: var(--sp-2); }
+html[data-gap='0'] .m-stage-tools > * + * { margin-top: var(--sp-2); }
+html[data-gap='0'] .m-tabs > * + * { margin-left: var(--sp-2); }
+html[data-gap='0'] .home-actions > * + * { margin-top: var(--sp-2); }
+html[data-gap='0'] .home-keys > * + * { margin-right: 14px; }
+html[data-gap='0'] .logs-head-actions > * + * { margin-left: 6px; }

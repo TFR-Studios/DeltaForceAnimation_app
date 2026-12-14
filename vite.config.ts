@@ -17,7 +17,28 @@ import path from 'node:path';
 const APP_VERSION = String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '0.0.0');
 
 export default defineConfig({
-  server: { port: 5173 },
+  server: {
+    port: 5173,
+    /* 文件监听必须忽略"原子写"留下的临时目录。
+     * 编辑器 / 脚本 / 工具写文件时常先建 <name>.<pid>.<uuid>.tmpdir/ 再改名落地,
+     * Windows 上这类目录会被 fs.watch 报 EBUSY(资源被锁),而 chokidar 的 error 是未捕获异常,
+     * 一抛就整个 dev server 退出(实测:改 AGENTS.md、src/features/icons/page.ts 时各崩一次)。
+     * node_modules / .git 本来就不会有人改,顺带显式忽略,免得自定义 ignored 把默认值顶掉。 */
+    watch: {
+      /* 用正则而不是 glob 通配:临时目录名以「.」开头(.page.ts.114760.<uuid>.tmpdir),
+       * glob 里的星号默认不匹配前导点,那类写法会静默失效。 */
+      ignored: [
+        /[\\/]node_modules[\\/]/,
+        /[\\/]\.git[\\/]/,
+        /[\\/]dist[\\/]/,
+        /[\\/]release[\\/]/,
+        /\.tmpdir([\\/]|$)/,
+        /\.tmp$/,
+        /\.swp$/,
+        /~$/,
+      ],
+    },
+  },
   /* 构建期常量:src/vite-env.d.ts 里声明了 __APP_VERSION__ 的类型。
    * 用 define 而不是 import package.json:后者会把整份 manifest 打进产物。 */
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
@@ -25,6 +46,20 @@ export default defineConfig({
    * 注意 src/main.ts 里音频与动画 JSON 都走 ?url 以静态资源形式输出(按需下载),
    * 若把 assetsInlineLimit 调大到能覆盖它们,数据会被内联回 JS,分包与按需下载就一起失效了。 */
   build: {
+    /* 语法下限必须跟着"实际运行内核"走,不能用 Vite 7 的默认值。
+     * Linux 桌面端是 Electron 自带的 Chromium 126,但安卓端跑的是**系统 WebView**:
+     * 实测 vivo S5(Android 10)/ Y9s(Android 9)/ Y31s(Android 11)停在 Chromium 74~86,
+     * 而默认目标(baseline-widely-available)是 Chrome 107 —— 产物里会保留顶层 await
+     * (需要 89)与其它 89+ 的语法,旧内核直接 SyntaxError:整包不执行,界面停在加载层、
+     * 控件全部点不动、桌面布局被压进一块手机屏(用户反馈的"Ui 挤成一团")。
+     * 降到 chrome74 只影响语法降级与打包体积,桌面端行为不变。
+     * CSS 同理:cssTarget 与之一致,才能让 esbuild 按同一个下限处理样式。 */
+    target: ['chrome74'],
+    cssTarget: ['chrome74'],
+    /* 缩略图(.webp)一律外置成独立文件:默认策略把 <4KB 的资源转成 base64 内联进 JS,
+     * 干员名片的 652 张 128px 缩略图里有一大批刚好在这个门槛下 —— 内联后单 chunk 从
+     * ~350KB 涨到 870KB(gzip 500KB+),而且这些图本来就要走浏览器缓存。 */
+    assetsInlineLimit: (filePath: string) => (filePath.endsWith('.webp') ? false : undefined),
     rollupOptions: {
       output: {
         // 动画 JSON 的「URL 模块」按动画手工拆成独立 chunk(data-extraction / data-exposed)。
@@ -72,6 +107,16 @@ export default defineConfig({
     {
       name: 'save-avi-dev-hook',
       configureServer(server) {
+        /* 兜底:即便还有没被 ignored 匹配到的路径报错(被锁的临时文件、杀毒软件扫到的句柄等),
+         * 也只记一行警告 —— 监听器报错不该让整个开发服务器退出。 */
+        server.watcher.on('error', (err: NodeJS.ErrnoException) => {
+          const p = err && err.path ? String(err.path) : '';
+          if (err && (err.code === 'EBUSY' || err.code === 'EPERM' || err.code === 'ENOENT')) {
+            console.warn('[vite] 忽略文件监听错误 ' + err.code + ':' + p);
+            return;
+          }
+          console.warn('[vite] 文件监听错误:', err);
+        });
         server.middlewares.use('/save-avi', (req, res) => {
           const out = path.join(__dirname, 'tools', 'user-export.avi');
           const ws = fs.createWriteStream(out);

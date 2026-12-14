@@ -35,6 +35,64 @@
 .imged *::after { box-sizing: border-box; }
 .imged [hidden] { display: none !important; }
 
+/* ---------- 顶部:编辑对象切换(结算图 / 干员名片)---------- */
+.imged-modes {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+  margin-left: var(--sp-2);
+  padding: 2px;
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+}
+.imged-mode {
+  height: var(--h-sm);
+  padding: 0 var(--sp-3);
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease);
+}
+.imged-mode:hover { color: var(--text); }
+.imged-mode:active { background: var(--surface-hover); }
+.imged-mode.is-active {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--line);
+  font-weight: 600;
+}
+.imged-mode:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* 顶栏右侧的动作槽:结算图用它自己的 .imged-actions,干员名片把 .opcard-actions 追加进来 ——
+ * 两者靠同一个 margin-left:auto 落在同一位置,切页签时按钮不会左右跳。 */
+.imged-actions-slot {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.imged-actions-slot:empty { display: none; }
+
+/* 干员名片编辑器的宿主:与 .imged-body 同一层级,自己撑满剩余高度 */
+.opcard-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  /* 手机端控制条会搬进这个宿主(见 switchMode):竖排 —— 控制条在上,干员名片在下 */
+  display: flex;
+  flex-direction: column;
+}
+
 /* ---------- 顶栏 ---------- */
 .imged-bar {
   flex: none;
@@ -268,7 +326,7 @@
 /* 名片四角透视选框:SVG 屏幕坐标,四个角各自拖动 */
 .imged-card-quad {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 3;
   width: 100%;
   height: 100%;
@@ -380,7 +438,7 @@
 /* 空状态 */
 .imged-empty {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -425,7 +483,7 @@
 /* 加载层 */
 .imged-loading {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   /* 盖住缩放控件(4)、结果卡(5)与状态行(3):加载时这些都不该点 */
   z-index: 6;
   display: flex;
@@ -569,20 +627,117 @@
 .imged-result-close:hover { color: var(--text); background: var(--surface-2); }
 .imged-result-close:active { background: var(--surface-3); transform: scale(0.97); }
 .imged-result-close:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
-/* ---------- 右侧检查器 ---------- */
+/* ---------- 右侧检查器 ----------
+ * 面板是「舞台之外的第二个工作面」:宽度可拖(--imged-panel-w,把手在左边缘),
+ * 内部按 **场景 / 图层 / 属性** 三段分配高度,每段都有硬底线。
+ * 改版前背景缩略图(368)+ 名片(99)+ 面板头(38)+ 属性(208)+ 提示(55)把 765 的高度吃光,
+ * 「文字图层」列表被压到 8px(scrollHeight 615)—— 用户根本选不到另一层,只能改默认选中的那一个。
+ * ---------------------------------------------------------------- */
 .imged-panel {
+  position: relative;
   flex: none;
-  width: 320px;
+  width: var(--imged-panel-w, 340px);
   min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background: var(--surface);
   border-left: 1px solid var(--line);
+}
+
+/* 宽度把手:压在左边框上,6px 命中区;视觉仍是一条线,悬停/拖动/聚焦才点亮 */
+.imged-resizer {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.imged-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.imged-resizer:hover::after,
+.imged-resizer.is-dragging::after,
+.imged-resizer:focus-visible::after { background: var(--brand); }
+.imged-resizer:focus-visible { outline: none; }
+
+/* 场景区(背景 + 名片):可折叠。收起后只占 34px,图层列表与属性区吃掉整段高度 */
+.imged-scene {
+  /* 场景段不参与收缩:它一被压就变成一条 66px 的滚动缝,和改版前的图层列表是同一种病。
+   * 高度不够时由下面的图层区先让(它自己能滚),场景保持完整两行。 */
+  flex: 0 0 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--line);
+}
+.imged-scene-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  height: 34px;
+  padding: 0 var(--sp-4);
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+.imged-scene-head:hover { color: var(--text); background: var(--surface-hover); }
+.imged-scene-head:active { background: var(--surface-3); }
+.imged-scene-head:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.imged-scene-sum {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.imged-scene-chev { flex: none; width: 12px; height: 12px; color: var(--text-3); }
+.imged-scene.is-collapsed .imged-scene-chev { transform: rotate(-90deg); }
+.imged-scene-body {
+  min-height: 0;
+  /* 面板窄到 300 时背景会排成两行,这条上限只兜住"窗口特别矮"的情况 */
+  max-height: min(46vh, 360px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.imged-scene.is-collapsed .imged-scene-body { display: none; }
+
+/* 图层区:面板里唯一「必须一直能看见、能滚」的一段,给它硬底线(约 3 行半) */
+.imged-layers-zone {
+  flex: 1 1 auto;
+  /* 132 = 桌面档 3 行(42/行)+ 内边距;到这一档以下才让位,而且它自己滚 */
+  min-height: 124px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
 }
 /* ---------- 背景选择(来自 DFAsset/settlement) ---------- */
 .imged-bg {
   flex: none;
-  padding: var(--sp-3) var(--sp-4);
+  padding: 8px var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
 .imged-bg-head {
@@ -597,9 +752,12 @@
 }
 .imged-bg-note { color: var(--text-3); font-size: 11px; font-weight: 500; }
 .imged-bg-grid {
+  /* 缩略图**最小 84px**、列数跟着面板宽度走:300 宽 3 列 ×2 行、430 宽 4 列、
+   * 560 宽 5 列。以前固定 5 列,340 宽时每格只有 57px —— 图看不清、「首领 / 场景 21」
+   * 这类角标还盖住半张图(用户:「在一定比例下会变得过小」)。 */
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2);
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
   transition: opacity var(--dur) var(--ease);
 }
 .imged-bg-grid.is-busy { opacity: 0.6; pointer-events: none; }
@@ -608,7 +766,9 @@
   display: block;
   width: 100%;
   padding: 0;
-  aspect-ratio: 16 / 10;
+  /* 固定 56 高的缩略图(而不是跟着宽度算比例):面板 300 宽时排成 2 行也只有 120 高,
+   * 不会把图层列表顶掉;同时每格都不小于 76×56 —— 角标不再盖住半张图。 */
+  height: 56px;
   overflow: hidden;
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
@@ -637,17 +797,17 @@
 .imged-bg-item.is-selected img { opacity: 1; }
 .imged-bg-tag {
   position: absolute;
-  left: 4px;
-  bottom: 4px;
-  padding: 0 4px;
+  left: 3px;
+  bottom: 3px;
+  padding: 0 3px;
   /* 未选中时用不透明面板色打底,保证压在任意缩略图上都够对比度 */
   color: var(--text-2);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
-  line-height: 1.55;
+  line-height: 1.5;
 }
 .imged-bg-item.is-selected .imged-bg-tag {
   color: var(--on-brand);
@@ -655,17 +815,80 @@
   border-color: transparent;
 }
 
+/* ---------- 自定义背景(上传) ----------
+ * 空态是虚线加号格 —— 虚线是"这里可以往里放东西"的唯一信号,和实线的内置缩略图区分开。
+ * 传完变成同尺寸的缩略图,角上出现「换 / 移除」两枚小圆片。
+ * 用 role=button 的 div 承载,内部两枚小圆片才点得动(原生按钮不能嵌套)。 */
+/* 原生文件选择器只作为"点一下就弹对话框"的载体,不占布局 */
+.imged-bg-file { display: none; }
+.imged-bg-custom {
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+.imged-bg-custom:hover { border-color: var(--line-accent); }
+.imged-bg-custom.has-image { border-style: solid; }
+.imged-bg-custom-empty {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.imged-bg-custom-empty svg { width: 16px; height: 16px; }
+.imged-bg-custom.has-image .imged-bg-custom-empty { display: none; }
+.imged-bg-custom-thumb {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.imged-bg-custom-thumb[hidden] { display: none; }
+.imged-bg-custom-acts {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  gap: 3px;
+}
+.imged-bg-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-pill);
+  color: var(--text);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--line);
+  line-height: 1;
+  cursor: pointer;
+}
+.imged-bg-act svg { width: 11px; height: 11px; }
+.imged-bg-act:hover { background: var(--surface-3); }
+.imged-bg-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* 桌面把图片拖到背景区上:整块套一圈交互色,松手就是"传这张" */
+.imged-bg.is-drop { box-shadow: inset 0 0 0 2px var(--brand); }
+
 /* ---------- 名片(名片 / 皮肤素材,四角透视) ---------- */
 .imged-card {
   flex: none;
-  padding: var(--sp-2) var(--sp-4);
+  padding: 4px var(--sp-4);
   border-bottom: 1px solid var(--line);
 }
 .imged-card-head {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: var(--sp-2);
+  margin-bottom: var(--sp-1);
   color: var(--text-2);
   font-size: 12.5px;
   font-weight: 600;
@@ -734,7 +957,7 @@
   align-items: center;
   gap: var(--sp-2);
   width: 100%;
-  padding: 4px var(--sp-2);
+  padding: 3px var(--sp-2);
   color: var(--text-2);
   background: var(--surface-2);
   border: 1px solid var(--line-strong);
@@ -766,8 +989,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 46px;
+  width: 30px;
+  height: 44px;
   overflow: hidden;
   color: var(--text-3);
   background: var(--surface-3);
@@ -811,6 +1034,7 @@
 /* ---------- 名片选择器(190 张:搜索 + 分类 + 懒加载网格) ---------- */
 .imged-picker {
   width: min(1040px, calc(100vw - 2 * var(--sp-6)));
+  max-height: min(88vh, 860px);
   max-height: min(88dvh, 860px);
   margin: auto;
   padding: 0;
@@ -1017,6 +1241,62 @@
   -webkit-box-orient: vertical;
 }
 .imged-card-item-group { color: var(--text-3); font-size: 11px; line-height: 1.3; }
+
+/* ---------- 自定义名片(选择器里的第一格) ----------
+ * 空态是虚线加号格(虚线 = 这里可以往里放东西),传过之后换成缩略图 + 角上「移除」。
+ * 与自定义背景同一套语法,只是格子更窄(选择器是 3/5 竖格)。 */
+.imged-card-custom {
+  position: relative;
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+.imged-card-custom:hover { border-color: var(--line-accent); }
+.imged-card-custom.has-image { border-style: solid; }
+.imged-card-custom-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-2);
+}
+.imged-card-custom.has-image .imged-card-custom-add { display: none; }
+.imged-card-custom-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.imged-card-custom-img[hidden] { display: none; }
+.imged-card-custom-acts {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+}
+.imged-card-custom-act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--r-pill);
+  color: var(--text);
+  background: var(--surface);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  border: 1px solid var(--line);
+  line-height: 1;
+  cursor: pointer;
+}
+.imged-card-custom-act svg { width: 10px; height: 10px; }
+.imged-card-custom-act:hover { background: var(--surface-3); }
+.imged-card-custom-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+/* 触屏上 18px 在手指下就是"点不中":按输入设备(而不是宽度)放大,平板 / 横屏也一样 */
+@media (pointer: coarse) {
+  .imged-card-custom-act { width: 24px; height: 24px; }
+  .imged-card-custom-act svg { width: 12px; height: 12px; }
+}
+/* 桌面把图片拖到选择器网格上:虚线框套一圈,松手就是"传这张当名片" */
+.imged-picker-grid.is-drop { outline: 2px dashed var(--brand); outline-offset: 4px; }
 .imged-picker-empty {
   margin: var(--sp-6) 0;
   color: var(--text-3);
@@ -1024,17 +1304,123 @@
   text-align: center;
 }
 
+/* ---------- 名片选择器顶部的「去编辑干员名片」入口 ----------
+ * 这个选择器选的是"画在结算图手机屏里的名片";名片本身的背景 / 徽章 / 称号在另一个编辑器里改,
+ * 以前没有任何提示,用户选到一半才发现找错了地方。做成一条整宽的提示条,是弹窗打开后第一眼看到的东西。 */
+.imged-picker-cta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: calc(100% - 2 * var(--sp-4));
+  margin: var(--sp-3) var(--sp-4) 0;
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--text);
+  text-align: left;
+  background: var(--brand-subtle);
+  border: 1px solid var(--brand);
+  border-radius: var(--r-sm);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.imged-picker-cta:hover { border-color: var(--brand-hover); background: color-mix(in srgb, var(--brand-subtle) 78%, var(--brand) 22%); }
+.imged-picker-cta:active { background: var(--brand-subtle); transform: scale(0.99); }
+.imged-picker-cta:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.imged-picker-cta-ico { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; color: var(--brand); }
+.imged-picker-cta-ico svg { width: 22px; height: 22px; }
+.imged-picker-cta-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.imged-picker-cta-main b { color: var(--text); font-size: 13px; font-weight: 600; line-height: 1.35; }
+.imged-picker-cta-main span { color: var(--text-2); font-size: 11.5px; line-height: 1.35; }
+.imged-picker-cta-go { flex: none; color: var(--brand); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+
+/* ---------- 手机端「选择图片编辑」弹窗 ----------
+ * 与动画编辑器的画廊同一思路:一张卡片说清"这一类图片能改什么",当前项用交互色标出来。 */
+.imged-target-dialog {
+  width: min(420px, calc(100vw - 2 * var(--sp-4)));
+  margin: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+}
+.imged-target-dialog::backdrop { background: color-mix(in srgb, var(--bg-deep) 70%, transparent); }
+.imged-target-dialog[open] { display: block; }
+.imged-target-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-4) var(--sp-3);
+}
+.imged-target-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.imged-target-sub { margin: 2px 0 0; color: var(--text-3); font-size: 11.5px; line-height: 1.4; }
+.imged-target-list { display: flex; flex-direction: column; gap: var(--sp-2); padding: 0 var(--sp-4) var(--sp-4); }
+.imged-target-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  padding: var(--sp-3);
+  color: var(--text);
+  text-align: left;
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.imged-target-opt:hover { background: var(--surface-hover); border-color: var(--line-accent); }
+.imged-target-opt:active { background: var(--surface-3); transform: scale(0.99); }
+.imged-target-opt:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.imged-target-opt.is-current { border-color: var(--brand); background: var(--brand-subtle); }
+.imged-target-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  color: var(--text-2);
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+}
+.imged-target-ico svg { width: 24px; height: 24px; }
+.imged-target-opt.is-current .imged-target-ico { color: var(--brand); background: var(--surface); }
+.imged-target-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.imged-target-main b { font-size: 14px; font-weight: 600; line-height: 1.35; }
+.imged-target-main span { color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
+.imged-target-go { flex: none; color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.imged-target-opt.is-current .imged-target-go { color: var(--brand); font-weight: 600; }
+
 .imged-panel-head {
   flex: none;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4) var(--sp-2);
+  padding: 8px var(--sp-4) 6px;
   color: var(--text-2);
   font-size: 12.5px;
   font-weight: 600;
 }
+.imged-head-tail { display: flex; align-items: baseline; gap: 6px; margin-left: auto; }
+.imged-dirty-count { color: var(--warn); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .imged-count {
   color: var(--text-3);
   font-size: 11px;
@@ -1108,6 +1494,12 @@
   font-size: 11px;
   line-height: 1.35;
 }
+.imged-layer-size {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 .imged-dirty {
   flex: none;
   padding: 0 4px;
@@ -1119,12 +1511,16 @@
 }
 
 /* 字段 */
+/* 属性区:面板底部固定一块,自己不收缩;文字内容被拖高时它自己滚,不把舞台挤走 */
 .imged-inspector {
   flex: none;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-3);
-  padding: var(--sp-3) var(--sp-4);
+  gap: 6px;
+  max-height: 58%;
+  padding: 6px var(--sp-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-top: 1px solid var(--line);
   background: var(--surface);
 }
@@ -1174,7 +1570,7 @@
 }
 .imged-text {
   width: 100%;
-  min-height: 56px;
+  min-height: 44px;
   padding: 8px var(--sp-2);
   color: var(--text);
   background: var(--surface-2);
@@ -1229,67 +1625,29 @@
 .imged-hex:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .imged-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
-/* 自绘滑杆(与动画编辑器的滑杆同一套语言:4px 轨道 + 13px 圆点) */
-.imged-range {
-  --imged-fill: 100%;
-  appearance: none;
-  -webkit-appearance: none;
-  width: 100%;
-  height: 22px;
-  margin: 0;
-  background: transparent;
-  cursor: pointer;
-}
-.imged-range::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: 999px;
-  background: linear-gradient(to right, var(--brand) 0 var(--imged-fill), var(--surface-3) var(--imged-fill) 100%);
-}
-.imged-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 13px;
-  height: 13px;
-  margin-top: -4.5px;
-  background: var(--brand);
-  border: 1px solid var(--surface);
-  border-radius: 50%;
-  box-shadow: var(--shadow-1);
-  transition: transform var(--dur-fast) var(--ease);
-}
-.imged-range:hover::-webkit-slider-thumb { transform: scale(1.12); }
-.imged-range:active::-webkit-slider-thumb { transform: scale(1.22); }
-.imged-range:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--r-sm); }
-.imged-range::-moz-range-track {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--surface-3);
-}
-.imged-range::-moz-range-progress {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--brand);
-}
-.imged-range::-moz-range-thumb {
-  width: 13px;
-  height: 13px;
-  background: var(--brand);
-  border: 1px solid var(--surface);
-  border-radius: 50%;
-}
+/* 滑杆:轨道 / 滑块 / 悬停 / 拖动光晕 / 触屏命中区全部由 style.css 的
+ * `input[type=range]` 统一自绘(与动画编辑器同一个控件)。这里**只补布局宽度** ——
+ * 别再写第二套轨道样式:两份样式会各自维护一份填充变量,拖动时一边动一边不动。 */
+.imged-range { width: 100%; margin: 0; }
 
 .imged-hint {
   flex: none;
-  margin: auto 0 0;
-  padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  margin: 0;
+  padding: 6px var(--sp-4) 8px;
+  overflow: hidden;
   color: var(--text-3);
   font-size: 11px;
-  line-height: 1.55;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   border-top: 1px solid var(--line);
 }
 
 /* ---------- 窄屏:检查器移到下方 ---------- */
 @media (max-width: 900px) {
   .imged-body { flex-direction: column; }
+  /* 单列:整块面板自己滚(桌面那套"三段各守底线"的分区在这里退化成一条长列),
+   * 宽度把手在触屏/窄屏上没有意义,隐藏。 */
   .imged-panel {
     width: 100%;
     max-height: 46%;
@@ -1297,8 +1655,16 @@
     border-left: none;
     border-top: 1px solid var(--line);
   }
-  /* 单列时面板变宽:背景缩略图排成一行,把高度让给文字图层与检查器 */
-  .imged-bg-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .imged-resizer { display: none; }
+  .imged-scene { flex: none; }
+  .imged-scene-body { max-height: none; overflow: visible; }
+  .imged-layers-zone { flex: none; }
+  .imged-inspector { max-height: none; overflow: visible; }
+  /* 一格只有 65×41:两枚圆片会压在「自定义」角标上,所以小屏只留「移除」,
+   * 「换图」直接点格子本身(已选中的自定义格点一下就是换一张)。圆片放大到 24px。 */
+  .imged-bg-act { width: 24px; height: 24px; }
+  .imged-bg-act svg { width: 12px; height: 12px; }
+  .imged-bg-act[data-bg-custom-act='replace'] { display: none; }
   .imged-layers { flex: 0 0 auto; max-height: 30vh; }
   .imged-stage { min-height: 46vh; }
 }
@@ -1314,18 +1680,48 @@
     background: var(--surface);
     border-bottom: 1px solid var(--line);
   }
-  .imged-mobile-row .imged-m-title {
-    flex: 1;
+  /* 当前编辑对象触发器(仿动画编辑器的 .anim-trigger:显示当前项,点开选) */
+  .imged-m-target {
+    flex: 1 1 auto;
     min-width: 0;
-    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    height: 40px;
+    padding: 0 10px 0 var(--sp-3);
     color: var(--text);
-    font-family: var(--font-display);
+    background: var(--surface-2);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-sm);
+    font: inherit;
     font-size: 14px;
-    font-weight: 700;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease),
+      background-color var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      transform var(--dur-fast) var(--ease);
   }
+  .imged-m-target:hover { border-color: var(--line-accent); background: var(--surface-hover); }
+  .imged-m-target:active { background: var(--surface-3); transform: scale(0.985); }
+  .imged-m-target:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .imged-m-target-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .imged-m-target-caret { flex: none; width: 14px; height: 14px; color: var(--text-3); }
+  /* 干员名片的操作条(同一套按钮顺序:重载 · 撤销 | 导出)也挂进这条控制行 */
+  .imged-mobile-row .opcard-actions {
+    margin-left: auto;
+    width: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+  .imged-mobile-row .opcard-actions .imged-actions-sep { display: none; }
+  .imged-mobile-row .opcard-actions .imged-reload { width: 40px; padding: 0; }
+  .imged-mobile-row .opcard-actions .opcard-reload-text { display: none; }
+  .imged-mobile-row .opcard-actions [data-opcard="export"] { height: 40px; min-width: 96px; }
   .imged-mobile-row .imged-actions {
     margin-left: auto;
     width: auto;
@@ -1345,12 +1741,16 @@
   .imged-stage { flex: 1 1 auto; min-height: 120px; height: auto; padding: var(--sp-2); }
   .imged-panel {
     flex: 0 0 auto;
+    height: var(--imged-sheet, 44vh);
     height: var(--imged-sheet, 44dvh);
     max-height: none;
     min-height: 0;
   }
-  .imged-panel.is-snapping { transition: height 220ms var(--ease-out); }
-  .imged-panel.is-dragging { transition: none; }
+  /* 结算图(.imged-panel)与干员名片(.opcard-panel)共用同一套抽屉高度 / 吸附 / 拖动反馈 */
+  .imged-panel.is-snapping,
+  .opcard-panel.is-snapping { transition: height 220ms var(--ease-out); }
+  .imged-panel.is-dragging,
+  .opcard-panel.is-dragging { transition: none; }
   .imged-layers { flex: none; max-height: none; overflow: visible; }
 
   /* 拖拽拉条(参考动画编辑器 .m-grip):上拖展开、下拖收起、双击切换 */
@@ -1376,6 +1776,7 @@
     transition: width 160ms var(--ease), background-color 160ms var(--ease);
   }
   .imged-panel.is-dragging .imged-m-grip span,
+  .opcard-panel.is-dragging .imged-m-grip span,
   .imged-m-grip:active span { width: 56px; background: var(--text-3); }
   .imged-m-grip:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
@@ -1471,9 +1872,18 @@
   /* 名片选择器 */
   .imged-picker {
     width: calc(100vw - 2 * var(--sp-3));
-    max-height: 92dvh;
+    max-height: 92vh;
+  max-height: 92dvh;
   }
   .imged-picker-head { padding: var(--sp-3); }
+  /* 「去编辑干员名片」提示条与「选择图片编辑」弹窗在手机上贴边、字放大一档 */
+  .imged-picker-cta { width: calc(100% - 2 * var(--sp-3)); margin: var(--sp-2) var(--sp-3) 0; }
+  .imged-picker-cta-main b { font-size: 14px; }
+  .imged-target-dialog { width: calc(100vw - 2 * var(--sp-3)); }
+  .imged-target-head { padding: var(--sp-3); }
+  .imged-target-list { padding: 0 var(--sp-3) var(--sp-3); }
+  .imged-target-main b { font-size: 15px; }
+  .imged-target-main span { font-size: 12px; }
   .imged-picker-tools { padding: var(--sp-2) var(--sp-3); }
   .imged-picker-body { padding: var(--sp-3); }
   .imged-picker-grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: var(--sp-2); }
@@ -1488,6 +1898,12 @@
     grid-template-columns: minmax(0, 1fr) minmax(300px, 42vw);
     grid-template-rows: auto minmax(0, 1fr);
   }
+  /* 停靠态:右栏是舞台的邻列,内容超了就自己滚,不牵动舞台 */
+  .imged-panel { overflow-y: auto; }
+  .imged-scene { flex: none; }
+  .imged-scene-body { max-height: none; overflow: visible; }
+  .imged-layers-zone { flex: none; min-height: 0; }
+  .imged-inspector { max-height: none; overflow: visible; }
   .imged-stage {
     grid-column: 1;
     grid-row: 1 / 3;
@@ -1507,6 +1923,58 @@
   }
   .imged-m-grip { display: none; }
   .imged-m-chips { top: 0; }
+}
+
+/* ---------- 平板横屏(901–1280 宽、高度 ≥620):右栏停靠,图层列表必须给足高度 ----------
+ * 这一档既不在窄屏(≤900 单列)里,也不在手机横屏(≤619 停靠)里,历史上落回桌面右栏:
+ * 320 宽的面板里 背景缩略图(2 列 234)+ 名片(99)+ 检查器(199)+ 提示(48)把 640 的高度吃光,
+ * .imged-layers(flex 1 1 auto、min-height 0)被压到 8px(scrollHeight 615)—— 图层列表完全不可用。
+ * 处置:背景改 4 列、各行内边距收紧,面板自己可滚;图层列表给硬底线并保留自身滚动。
+ * 只改布局与尺寸,不新增任何动效。 */
+@media (min-width: 901px) and (max-width: 1280px) and (orientation: landscape) and (min-height: 620px) {
+  /* 1024×768 这一档又要装舞台又要装三块面板:只把场景段收矮一档、把各段内边距压一压,
+   * 图层列表与属性区照旧守 150 / 自身滚动 —— 不再让整块面板去滚(滚起来就找不到属性区)。 */
+  .imged-layers-zone { min-height: 130px; }
+  .imged-bg { padding: 8px 12px; }
+  .imged-card { padding: 6px 12px; }
+  /* 名片预览保持 0.7 的竖比例(桌面 32×46),只等比收一档,不改成方块 */
+  .imged-card-thumb { width: 28px; height: 40px; }
+  .imged-panel-head { padding: 6px 12px 4px; }
+  .imged-inspector { gap: 8px; padding: 6px 12px; }
+  .imged-hint { padding: 6px 12px 8px; font-size: 10.5px; }
+}
+
+/* ---------- 矮窗口(≤720 高):属性区收紧、底部提示让位 ----------
+ * 1366×768 这一档面板高 633:场景 211 + 图层区 + 属性 231 + 提示 30 刚好装下。
+ * 再矮就先把提示收掉、属性区行距压一档 —— 保证「图层列表 / 属性」两段都完整露出来,
+ * 而不是让某一段变成一条缝。 */
+@media (min-width: 901px) and (max-height: 800px) {
+  .imged-hint { display: none; }
+  .imged-inspector { gap: 4px; padding: 8px var(--sp-4); }
+  .imged-text { min-height: 46px; }
+}
+
+/* ---------- 平板竖屏(721–900 宽、高度 ≥860):图层列表多给一档可视高度 ----------
+ * 768×1024 落在窄屏单列里:面板 max-height 46% 只有 412,却要装 941 的内容,
+ * 图层列表还被 30vh 卡在 307。面板高度不动(抬高会把舞台挤下去、整页被裁),
+ * 只把列表上限放宽到 34vh 并给它 200px 的硬底线 —— 列表本身就在滚。 */
+@media (min-width: 721px) and (max-width: 900px) and (orientation: portrait) and (min-height: 860px) {
+  .imged-layers { min-height: 200px; max-height: 34vh; }
+}
+
+/* ---------- 平板触控目标:按钮 40 / 图层行 48 / 缩放条 34 / 名片分段与复位 34 ----------
+ * 只认 pointer:coarse —— 同一档宽度上用鼠标的窄窗保持 32px 的桌面控件高度。
+ * 尺寸与手机档一致,不再单独发明一套。 */
+@media (pointer: coarse) and (min-width: 721px) and (max-width: 1280px) and (min-height: 620px) {
+  .imged-btn { height: 40px; padding: 0 var(--sp-3); font-size: 12.5px; }
+  .imged-actions [data-imged="export-png"] { height: 40px; }
+  .imged-layer { min-height: 48px; padding: 8px var(--sp-2); }
+  .imged-zoom-btn,
+  .imged-zoom-fit { height: 34px; padding: 0 10px; font-size: 12.5px; }
+  .imged-zoom-btn { width: 38px; }
+  .imged-zoom-btn svg { width: 15px; height: 15px; }
+  .imged-card-mode { height: 34px; padding: 0 10px; font-size: 12px; }
+  .imged-card-reset { width: 34px; height: 34px; margin: 0; }
 }
 
 /* 减少动效:所有过渡 / 动画退化,功能不受影响 */

@@ -19,8 +19,13 @@
  *     原先横向滚动时手指会按在速度滑杆上,变成拖速度。
  *   · 侧栏变底部可拖拽面板 + 分区芯片;「动画信息」默认折叠(它是只读信息,不是控件)。
  *   · 横屏 / 平板:面板停靠右侧,同一个把手改成拖宽度,双击吸附的规则完全一致。
+ *   · 导航轨变**浮动胶囊**:浮在内容之上、可折成一枚 44px 圆形按钮(FAB)。
+ *     折叠钮与 FAB 都在本文件里动态创建,状态存 localStorage;桌面端一个节点都不建。
  * ========================================================================== */
 import './mobile.css';
+/* 偏好只读设置层的导出口(不反向依赖 main.ts / start-screen.ts)。
+ * 这里用到的两件事:启动形态读"默认值",设置页拨动时立刻换形态。 */
+import { loadSettings, onSettingsChange } from './prefs';
 
 /* ---------- 与 main.ts 的接口 ----------
  * 只传函数与元素,不让 mobile.ts 反向 import main.ts —— 两个入口模块互相 import 会成环,
@@ -48,6 +53,13 @@ const easeOutCubic = (t: number): number => 1 - Math.pow(1 - t, 3);
  *  不支持的设备(比如模拟器)直接忽略,绝不让它抛错影响主流程。 */
 function haptic(ms = 8): void {
   try { (navigator as any).vibrate?.(ms); } catch { /* ignore */ }
+}
+
+/** 减少动效偏好:底栏的弹簧、lift 与换形态的缩放一律改成瞬时落位
+ *  (状态仍由颜色、透镜位置与 aria-current 表达,信息不丢)。
+ *  每次现读而不是缓存:系统开关可以在应用运行中改。 */
+function prefersReducedMotion(): boolean {
+  try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
 }
 
 const ZOOM_MIN = 0.05;
@@ -107,53 +119,977 @@ export function initMobileUI(hooks: MobileHooks): void {
    * 免得导出结束那一刻被一段旧逻辑重新亮出来。 */
   document.getElementById('btnExportOpenDir')?.setAttribute('hidden', '');
 
+  /* 页面滚动期间把底栏那层 backdrop-filter 收掉(样式见 mobile.css 第 11 节)。
+   * 它压在滚动内容上,每帧都要重算背景模糊 —— Android WebView 上这就是"滑一下卡一下"
+   * 的主要来源。收掉之后换成一档不透明底色(视觉几乎无差),停手 140ms 再还原。
+   * 用 capture 监听:scroll 不冒泡,但会捕获;这样页面里的滚动容器也覆盖到。 */
+  const rootEl = document.documentElement;
+  let scrollTimer = 0;
+  document.addEventListener('scroll', () => {
+    if (!rootEl.classList.contains('is-scrolling')) rootEl.classList.add('is-scrolling');
+    window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(() => rootEl.classList.remove('is-scrolling'), 140);
+  }, { capture: true, passive: true });
+
+  /* 状态栏在手机上是一枚浮在胶囊之上的小提示条(见 mobile.css 第 7 节)。
+   * 常态没有消息(初始文案「就绪」)时整枚收掉 —— 底部这一带平常只该有胶囊;
+   * 有消息(载入完成 / 导出结果 / 失败原因)才出现,直到下一条把它顶掉,
+   * 与桌面端"这条状态一直挂着"的语义一致,只是换成了不占位的形态。
+   * 观察 textContent 而不是去改 main.ts:setStatus 写的是它的内层 span。 */
+  const statusEl = document.getElementById('statusbar');
+  if (statusEl) {
+    const IDLE_STATUS = '就绪';
+    const syncStatusEmpty = (): void => {
+      const text = (statusEl.textContent || '').trim();
+      statusEl.toggleAttribute('data-m-empty', text === '' || text === IDLE_STATUS);
+    };
+    syncStatusEmpty();
+    if (typeof MutationObserver !== 'undefined') {
+      new MutationObserver(syncStatusEmpty).observe(statusEl, {
+        childList: true, characterData: true, subtree: true,
+      });
+    }
+  }
+
   /* ========================================================================
-   * 〇、底栏选中指示条:一条共享的 2px 条在四格之间滑过去
+   * 〇、底栏:一枚共享的"选中透镜" + 按住 lift(手机)
    *
-   * 改版前每格各挂一条 ::before,切换时"旧的消失、新的从中间长出来" —— 看不出方向。
-   * 这里把"选中"当成一个位置来移动:指示条是 .rail-items::before,只由两个 CSS 变量
-   * 决定位置(mobile.css 第 11 节):
-   *   --m-nav-count  可见格子数 —— 手机端「下载列表」整项不显示,不能写死 4 或 5;
-   *   --m-nav-i      当前页在可见格子里的序号。
-   * 指示条宽度 = 100% / 格数,位置 = 序号 × 自身宽度,所以过渡只发生在 transform 上。
-   * 方向(往左 / 往右滑)由序号差自然给出,不需要额外记录"上一页"。
+   * 这里换过两版,都不成立:
+   *   ① 每格各挂一条指示条 —— 切换时"旧的消失、新的从中间长出来",看不出方向;
+   *   ② 一枚共享指示块 + CSS transition —— 只有终点、没有过程:手指按下去那一刻
+   *      什么都还没发生,松手才看见它滑过去。
+   * 现在按 iOS 26 浮动标签栏的三条实测结论重做:选中态是**同一枚形状在移动**;
+   * 按压先于切换;一次按压只由**一条**弹簧驱动多件事。
    *
-   * 首帧不加过渡(mobile.css 只认 [data-nav-ready]):带 ?view=editor 打开时,
-   * 指示条应该一开始就在「编辑器」上,而不是从「主页」滑过去。
-   * 页面状态唯一权威仍然是 <html data-page>,select 与事件都不参与判断。
+   *   ① 位置用物理弹簧积分(不是 transition):能被按下打断、能从当前速度续跑、
+   *      能被手指 1:1 拖着走;
+   *   ② 按下就走 lift(0→1):透镜外扩 16px、选中图标放大到 1.16、整条胶囊压深一档阴影,
+   *      三件事共用 --m-nav-lift 这一条临界弹簧 —— 松手半途不会三样各跑各的;
+   *   ③ 抬手落定:切了页由 viewchange 把目标改成新格,没切页就弹回当前格。
+   *
+   * 位移的"形"与"劲儿"分两层:
+   *   · 自动位移(点击切换 / 按住预览)目标自己走三次贝塞尔曲线 —— 弹簧是阶跃响应,
+   *     t=0 就到满速,读起来"太滑、没重量";曲线给它蓄力与长缓出(见 EASE_CLICK);
+   *   · 拖动直接跟手指(不套曲线),靠 0.10s/ζ1 的追手弹簧 + 手指速度前馈做到"贴手"。
+   * 换算 k = ω²、c = 2ζω(ω = 2π/response),固定步长 1/240s 积分、与帧率解耦;
+   * 单帧间隔超过 64ms(切后台回来)直接截断。
+   *
+   * 几何只写两个 CSS 变量(mobile.css 第 11 节读它们):
+   *   --m-nav-x  透镜左沿(相对 .rail-items)
+   *   --m-nav-w  透镜宽度
+   * 校验脚本(verify-mobile-layout / verify-image-editor)按 x + w/2 判"落在格心",
+   * 所以这里写的是**最终几何**:6px 内缩已经算进 x 与 w,CSS 里不要再减一次。
    * ====================================================================== */
+  /* 弹簧系数:k = ω²、c = 2ζω,ω = 2π/response。
+   * 放在这一层而不是某个 if 里:底栏胶囊(src/mobile.ts 第〇节)与收起后的圆钮(〇b)
+   * 用的是同一套物理,圆钮要能看见它。 */
+  const springOf = (response: number, zeta: number): { k: number; c: number } => {
+    const w0 = (2 * Math.PI) / response;
+    return { k: w0 * w0, c: 2 * zeta * w0 };
+  };
   const railItems = document.querySelector<HTMLElement>('.rail-items');
+  /* 指示器同步函数在下面「〇b、胶囊折叠」里也要调用(展开的那一刻格子宽度变了),
+   * 所以提到 if 外面,持有的是同一个实现,不复制第二份尺子。 */
+  let syncNavIndicator: (() => void) | null = null;
   if (railItems) {
+    const railHost = railItems.closest<HTMLElement>('.rail');
+    /* 透镜与格子左右各留 2px:iOS 26 的透镜就是**这一格的宽度**(itemInset 4pt),
+     * 留 6px 会让它在 59px 的格子里变成一个近似的圆 —— 圆里塞 2 个汉字,
+     * 看起来就是"选中块没对准文字"。留 2px 之后它是横向的胶囊,和格子同心。 */
+    const LENS_PAD = 2;
     const visibleNavItems = (): HTMLElement[] =>
       Array.from(railItems.querySelectorAll<HTMLElement>('.rail-item'))
         .filter((el) => !el.hidden && el.getClientRects().length > 0);
-    const syncNavIndicator = (): void => {
+
+    /* ---- 三根弹簧:中心 / 宽度 / 按住进度 ---- */
+    /* px / py:整条胶囊跟着手指的位移(px)。这是"底栏跟着手"的那一层,
+     * 幅度只有手指位移的 ~18%,封顶 ±12 / ±8,松手弹回。 */
+    const S = { cx: 0, cw: 0, lift: 0, flex: 0, px: 0, py: 0,
+      vx: 0, vw: 0, vl: 0, vf: 0, vpx: 0, vpy: 0,
+      tx: 0, tw: 0, tl: 0, tf: 0, tpx: 0, tpy: 0 };
+    /* 三次贝塞尔缓动:x = 归一化时间,y = 归一化位移。
+     * 求值用二分反解 x 的曲线参数(240Hz 下每帧几十分支,可以忽略)。
+     * 为什么不用纯弹簧做"点击切换":弹簧是**阶跃响应**,t=0 那一帧就到满速 ——
+     * 用户看到的是一块没有质量、一碰就滑走的色块。这条曲线给了它一段起步(蓄力)
+     * 和一段长缓出(刹车),同样的总时长,读起来是"被推过去、被压住",这就是"阻尼感"。 */
+    const cubicBezier = (x1: number, y1: number, x2: number, y2: number): ((x: number) => number) => {
+      const cx = 3 * x1;
+      const bx = 3 * (x2 - x1) - cx;
+      const ax = 1 - cx - bx;
+      const cy = 3 * y1;
+      const by = 3 * (y2 - y1) - cy;
+      const ay = 1 - cy - by;
+      const bezierX = (t: number): number => ((ax * t + bx) * t + cx) * t;
+      const bezierY = (t: number): number => ((ay * t + by) * t + cy) * t;
+      return (x: number): number => {
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
+        let lo = 0;
+        let hi = 1;
+        let t = x;
+        for (let i = 0; i < 18; i++) {
+          const v = bezierX(t);
+          if (Math.abs(v - x) < 1e-3) break;
+          if (v < x) lo = t; else hi = t;
+          t = (lo + hi) / 2;
+        }
+        return bezierY(t);
+      };
+    };
+    /* 两条缓动曲线 —— 位移的"形"由它们决定:
+     *   EASE_CLICK 页面切换  (0.45, 0, 0.15, 1):先蓄力、中段走快、尾段长缓出。
+     *              等价于一条"加重版"的 ease-in-out:起点不是满速、终点不是硬停;
+     *   EASE_PRESS 手指落下  (0.30, 0, 0.15, 1):同一形状,但时长短得多 ——
+     *              按下必须立刻有回执,迟到的预览比没有预告更让人怀疑没点中。 */
+    const EASE_CLICK = cubicBezier(0.45, 0, 0.15, 1);
+    const EASE_PRESS = cubicBezier(0.3, 0, 0.15, 1);
+    const ease = { on: false, t: 0, dur: 0, from: 0, to: 0, curve: EASE_CLICK };
+    /* 三档弹簧 —— 只负责"追"和"压住",不再负责"形":
+     *   FOLLOW  自动位移追曲线  0.14s / ζ1.00(贴着曲线走,把拐角磨圆)
+     *   DRAG    按住横拖追手指  0.10s / ζ1.00(原来 0.15s:每跨一格都要从静止重新加速,
+     *           拖起来像在拉一块有阻力的板子 —— 这就是"拖动阻尼太强"的真正来源)
+     *   WIDTH   格宽变化        0.26s / ζ1.00(只在新旧格宽不等时发生,不抢戏)
+     * 松手落定不固定档:见 stepPhysics 里的距离自适应(0.40s 起,最远 0.62s,ζ0.9)。 */
+    const FOLLOW = springOf(0.14, 1);  /* 跟随缓动曲线 */
+    /* 按住横拖:目标连续,滞后 ≈ 2v/ω —— 0.06s 在 600px/s 下滞后 5.8px(0.10s 是 13px,
+     * 那就是"拖不动"的来源)。再紧(0.05s 以下)就把手指的抖动也照抄进来了。 */
+    const DRAG = springOf(0.06, 1);
+    const WIDTH = springOf(0.26, 1);   /* 格宽 */
+    /* 目标位移的时长按距离长大:一格 ≈ 0.26s(点击切换 0.34s),整条跑到头 0.43s(0.56s)。
+     * 长距离不再"同样时间跑完" —— 那会让远格的切换像被甩过去。 */
+    const travelDur = (dist: number, base: number, perPx: number, min: number, max: number): number =>
+      Math.min(max, Math.max(min, base + perPx * Math.abs(dist)));
+    /* 按住 / 松手用两条不同的弹簧:
+     *   按下 ζ1.0(临界)—— 手指一落就跟上,不抢戏;
+     *   松手 ζ0.6 —— 带一次轻微过冲再停住。原来两条都是 ζ1.0,回弹像被硬拽回去,
+     *   这就是"生硬"的来源:物理上没有余量,视觉上就没有"软"。 */
+    const LIFT_IN = springOf(0.25, 1);
+    const LIFT_OUT = springOf(0.36, 0.6);
+    /* 整条胶囊的"涨":Astryx 的 flexPress 0.314s / ζ0.625(按下会略微过冲再落回 1.0488)、
+     * flexRelease 0.36s / ζ0.6。过冲就是"软"的来源 —— 原来 ζ1 的临界阻尼按下去像一块铁。 */
+    /* 底板跟手的阻尼:0.45s / ζ0.78 —— 明显慢于手指、跟到末端还会轻轻收一下,
+     * 这就是"被一只重一点的板子牵着"的手感;松手 0.4s / ζ0.65 回位。
+     * 幅度也只有手指位移的一小部分(见 PULL_X),不能像整块板子在飞。 */
+    const PULL_IN = springOf(0.45, 0.78);
+    const PULL_OUT = springOf(0.4, 0.65);
+    const FLEX_IN = springOf(0.314, 0.625);
+    const FLEX_OUT = springOf(0.36, 0.6);
+    const FLEX_SCALE = 0.0488;
+
+    /* 整条底栏当前的缩放(按住时 1→1.0488)。按下期间所有 getBoundingClientRect 都是
+     * 放大后的屏幕坐标,而透镜的 --m-nav-x/--m-nav-w 是布局坐标 —— 量到就除以它。
+     * **必须和 CSS 用的是同一个数**:CSS 读 --m-nav-swell = 1 + FLEX_SCALE·flex,
+     * 这里用同一个式子(以前用 1 + 0.045·lift,两者差 0.4% —— 抬手那一帧量出的格心
+     * 会偏 1~2px,轻点被误判成"新目标",曲线被砍掉)。 */
+    let navScale = 1;
+    /* .rail-items 的布局宽度:每帧 writeLens 都要用,但读 clientWidth 会触发布局。
+     * 只在这里缓存,由 syncNav / ResizeObserver 更新 —— 拖动的每一帧绝不读几何。 */
+    let boxW = 0;
+    /* 一次按压期间缓存下来的格子几何(布局坐标):拖动时手指每动一下就
+     * getBoundingClientRect ×6 = 强制同步布局,真机上就是"拖起来一顿一顿"。 */
+    let dragGeom: {
+      origin: number;
+      itemsLeft: number;
+      barTop: number;
+      barBottom: number;
+      cells: { el: HTMLElement; cx: number; w: number; page: string }[];
+    } | null = null;
+    /* CSS 变量只在**真的变了**才写:每帧无条件 setProperty 会让 .rail 每帧失效,
+     * 而它身上挂着 backdrop-filter + 整条缩放,真机上每帧重算一次背景模糊 =
+     * 主线程与合成器一起堵。 */
+    const navVars = { x: '', w: '', lift: '', swell: '', pull: '' };
+    const writeVar = (el: HTMLElement, key: keyof typeof navVars, name: string, value: string): void => {
+      if (navVars[key] === value) return;
+      navVars[key] = value;
+      el.style.setProperty(name, value);
+    };
+    let ready = false;
+    let dragging = false;
+    /* 松手之后到彻底停住之前为 true:这段用距离自适应的落定弹簧(ζ0.9,带一次软着陆),
+     * 并且不吃缓动曲线 —— 手指的甩劲要原样交给它 */
+    let settling = false;
+    let raf = 0;
+    let lastFrame = 0;
+    let acc = 0;
+
+    const writeLens = (): void => {
+      /* 两处"额外宽度",都只在这一帧有效:
+       *   stretch  行程中按位移量横向拉伸(封顶 26px),让"从这一格滑到那一格"读得出来;
+       *   swell    按住时的外扩(每条边 8px,iOS 那边同样是 8pt),和图标放大、整条胶囊的阴影
+       *            涨缩共用同一条 lift 进度 —— 半途松手三样一起回弹。
+       * 两者都夹在胶囊内框里:首末两格的透镜一扩就顶到胶囊圆角,被 overflow:hidden
+       * 切成一条直边(很难看),所以用 room 限住。静止时两者都是 0,
+       * 写进变量的就是格子本身 —— 校验脚本读到的仍是格心。 */
+      const lift = Math.max(-0.12, Math.min(1, S.lift));   /* 松手那次过冲会略负,夹住 */
+      const stretch = Math.min(26, Math.abs(S.cx - S.tx) * 0.4);
+      const extra = Math.max(stretch, 20 * lift);
+      const box = boxW;
+      /* room = 还能横向长多少而不出内框。内框不再裁剪(裁了首末两格的透镜会变成直边),
+       * 所以这里必须老老实实夹住;横向长不动的格子由"纵向长大"补偿(见 CSS 的透镜高度),
+       * 每一格的按压感因此一致。静止时 extra 恒为 0,不影响任何几何断言。 */
+      const room = Math.max(0, 2 * Math.min(S.cx, box - S.cx) - S.cw);
+      const w = Math.max(0, S.cw + Math.min(extra, room));
+      writeVar(railItems, 'x', '--m-nav-x', (S.cx - w / 2).toFixed(2) + 'px');
+      writeVar(railItems, 'w', '--m-nav-w', w.toFixed(2) + 'px');
+      navScale = 1 + FLEX_SCALE * S.flex;
+      if (railHost) {
+        writeVar(railHost, 'lift', '--m-nav-lift', lift.toFixed(3));
+        /* 整条底栏按同一条进度放大 4.5%:壳、图标、文字、透镜一起长。
+         * 关键前提是模糊挂在 ::before 上、且这里每帧直接写变量(不走 transition)——
+         * 这样本体每帧重新光栅化,文字是真放大而不是纹理被拉伸(实测边缘梯度不变)。
+         * 松手时 lift 会略负 → 整条先被压回 1 以下再弹正,这就是"软"的那一下。 */
+        writeVar(railHost, 'swell', '--m-nav-swell', navScale.toFixed(4));
+        /* 整数 px:小数位移会让文字重新采样变虚 */
+        writeVar(railHost, 'pull', '--m-nav-pull', Math.round(S.px) + 'px, ' + Math.round(S.py) + 'px');
+        railHost.classList.toggle('is-pressing', lift > 0.02);
+      }
+    };
+    const stepPhysics = (h: number): void => {
+      /* 先推进缓动曲线:目标自己走一条 0 速起步 → 长缓出的路,
+       * 弹簧只负责贴着走并在终点把余量吃掉(那一点余量就是"软着陆")。 */
+      if (ease.on) {
+        ease.t += h;
+        const p = Math.min(1, ease.t / ease.dur);
+        S.tx = ease.from + (ease.to - ease.from) * ease.curve(p);
+        if (p >= 1) {
+          ease.on = false;
+          S.tx = ease.to;
+        }
+      }
+      /* 落定弹簧的时长跟着"还要走多远"变:一格 0.40s、跨两格 0.48s、跑到头 0.62s。
+       * ζ0.9 留一次极轻的软着陆。距离自适应是"有分量"的关键 ——
+       * 固定时长跑完全程,远格切换会像被甩过去。 */
+      let xk: number;
+      let xc: number;
+      if (dragging) {
+        /* 拖动:只跟手指,越紧越好 */
+        xk = DRAG.k; xc = DRAG.c;
+      } else if (ease.on) {
+        /* 曲线在走:必须用紧跟的那一档。落定弹簧(0.4~0.6s)追一个正在移动的目标
+         * 会稳态滞后又 40px 以上 —— 透镜会拖在曲线后面一整格,完全不是"跟随"了。 */
+        xk = FOLLOW.k; xc = FOLLOW.c;
+      } else if (settling) {
+        const w0 = (2 * Math.PI) / (0.4 + Math.min(0.22, Math.abs(S.tx - S.cx) * 0.0009));
+        xk = w0 * w0; xc = 1.8 * w0;
+      } else {
+        xk = FOLLOW.k; xc = FOLLOW.c;
+      }
+      S.vx += (-xk * (S.cx - S.tx) - xc * S.vx) * h;
+      S.cx += S.vx * h;
+      S.vw += (-WIDTH.k * (S.cw - S.tw) - WIDTH.c * S.vw) * h;
+      S.cw += S.vw * h;
+      const liftSpring = S.tl > S.lift ? LIFT_IN : LIFT_OUT;
+      S.vl += (-liftSpring.k * (S.lift - S.tl) - liftSpring.c * S.vl) * h;
+      S.lift += S.vl * h;
+      const flexSpring = S.tf > S.flex ? FLEX_IN : FLEX_OUT;
+      S.vf += (-flexSpring.k * (S.flex - S.tf) - flexSpring.c * S.vf) * h;
+      S.flex += S.vf * h;
+      const pulling = S.tpx !== 0 || S.tpy !== 0;
+      const pull = pulling ? PULL_IN : PULL_OUT;
+      S.vpx += (-pull.k * (S.px - S.tpx) - pull.c * S.vpx) * h;
+      S.px += S.vpx * h;
+      S.vpy += (-pull.k * (S.py - S.tpy) - pull.c * S.vpy) * h;
+      S.py += S.vpy * h;
+
+    };
+    const settled = (pos: number, target: number, vel: number): boolean =>
+      Math.abs(pos - target) < 0.03 && Math.abs(vel) < 0.4;
+    const frame = (now: number): void => {
+      raf = 0;
+      acc += Math.min(0.064, (now - lastFrame) / 1000);
+      lastFrame = now;
+      const h = 1 / 240;
+      while (acc >= h) { acc -= h; stepPhysics(h); }
+      let live = false;
+      /* 曲线还在走 = 目标终点还没到,这一帧绝不能把透镜"提前落位"并停掉 rAF */
+      if (!ease.on && settled(S.cx, S.tx, S.vx)) { S.cx = S.tx; S.vx = 0; } else { live = true; }
+      if (settled(S.cw, S.tw, S.vw)) { S.cw = S.tw; S.vw = 0; } else { live = true; }
+      if (settled(S.lift, S.tl, S.vl)) { S.lift = S.tl; S.vl = 0; } else { live = true; }
+      if (settled(S.flex, S.tf, S.vf)) { S.flex = S.tf; S.vf = 0; } else { live = true; }
+      if (settled(S.px, S.tpx, S.vpx)) { S.px = S.tpx; S.vpx = 0; } else { live = true; }
+      if (settled(S.py, S.tpy, S.vpy)) { S.py = S.tpy; S.vpy = 0; } else { live = true; }
+
+      writeLens();
+      if (!live) settling = false;
+      else raf = requestAnimationFrame(frame);
+    };
+    const kick = (): void => {
+      if (raf) return;
+      lastFrame = performance.now();
+      acc = 0;
+      raf = requestAnimationFrame(frame);
+    };
+
+    /* 设一个"自动"位移目标:目标自己沿曲线走,弹簧在后面追。
+     * 拖动**不走这里**(pointermove 直接写 S.tx):手指是连续量,给它套曲线等于加了一层延迟,
+     * 那正是"拖起来发涩"的观感。
+     * 三种情况目标直接落到终点、不套曲线:
+     *   · 目标是松手落定(settling)—— 要把手指的甩劲原样交给落定弹簧;
+     *   · 首帧 / 减少动效 —— 没有过程可言;
+     *   · 目标几乎没动(< 0.5px)—— 套一条曲线反而多等一帧。 */
+    const aimX = (x: number, curve: (v: number) => number, dur: number): void => {
+      /* 新目标就是这条曲线正在去的终点 —— 让它走完。
+       * 点击切换走的是"按下预览 → 抬手落页"两段:抬手那一刻外壳才切页,
+       * syncNav 又会设一次同一个目标;这里一重新起曲线,主行程就永远只走开头那一小段,
+       * 用户看到的还是"一按就飞"。 */
+      if (ease.on && Math.abs(x - ease.to) < 3) {
+        /* 同一条曲线的终点:让它走完,只把终点校正到最新量到的格心。
+         * 容差 3px 不是随手取的:按住期间整条胶囊在放大(1.0488),
+         * 量格心时用的 navScale 与 CSS 里真正生效的 --m-nav-swell 来自两条不同的弹簧,
+         * 抬手那一帧两者差 2~3px —— 卡 0.5px 就会把一次轻点判成"新目标",
+         * 曲线被砍掉、主行程退回纯弹簧(实测就是这么又变滑的)。 */
+        ease.to = x;
+        return;
+      }
+      ease.on = false;
+      if (settling || !ready || prefersReducedMotion() || Math.abs(x - S.tx) < 0.5) {
+        S.tx = x;
+        return;
+      }
+      ease.on = true;
+      ease.t = 0;
+      ease.from = S.tx;
+      ease.to = x;
+      ease.dur = Math.max(0.001, dur / 1000);
+      ease.curve = curve;
+    };
+
+    /* .rail 上真实生效的缩放比例。量到的 rect 都是**放大后**的屏幕坐标,而透镜的
+     * --m-nav-x/--m-nav-w 是布局坐标,必须按这个比例换回去。
+     * 为什么不能直接用 navScale:整条胶囊的 transform 上有**两个**缩放来源 ——
+     * 按压导航格时的 --m-nav-swell(navScale)与收起态圆钮按住时的 --m-fab-scale
+     * (见 mobile.css 的 .rail.is-fab-pressing)。而"展开"正好发生在圆钮还按着的那一帧:
+     * 那时整条是 1.028,格子中心被高估约 7px,透镜落定后停在偏右、贴着折叠钮的位置,
+     * 而且之后没有任何事件再量一次 —— 就一直歪着(实测必现)。
+     * 这里直接读 .rail 自己算出来的矩阵,与 CSS 用的完全是同一个数。 */
+    const railScale = (): number => {
+      const host = railHost ?? railItems;
+      const tf = getComputedStyle(host).transform;
+      if (!tf || tf === 'none') return navScale || 1;
+      try {
+        const sc = new DOMMatrixReadOnly(tf).a;
+        return sc > 0 ? sc : (navScale || 1);
+      } catch {
+        return navScale || 1;
+      }
+    };
+    /* press=true 是"手指落下"的预览(更短、更有回执),其余是页面切换 */
+    const aimAt = (item: HTMLElement, press = false): boolean => {
+      const railRect = railItems.getBoundingClientRect();
+      const r = item.getBoundingClientRect();
+      if (!r.width) return false;
+      /* 除以真实缩放:rect 是放大后的屏幕坐标,透镜变量要的是布局坐标 */
+      const sc = railScale();
+      const left = (r.left - railRect.left) / sc;
+      const w = r.width / sc;
+      const cx = left + w / 2;
+      const dist = cx - S.cx;
+      /* 时长按距离长大:按下预览一格 ≈ 0.26s、跨两格 ≈ 0.35s、跑到头 ≈ 0.43s
+       * (再加弹簧追尾约 0.06s)。这是"分量"的第二个来源 ——
+       * 固定时长跑完全程,远格就像被甩过去;距离越长给的时间越多,
+       * 读起来才是"整条板子被推着走",而不是一格一格地弹。 */
+      aimX(cx, press ? EASE_PRESS : EASE_CLICK,
+        press ? travelDur(dist, 165, 1.55, 200, 430) : travelDur(dist, 240, 1.6, 280, 560));
+      S.tw = Math.max(0, w - LENS_PAD * 2);
+      return true;
+    };
+
+    const syncNav = (): void => {
       const items = visibleNavItems();
       if (!items.length) return;
-      const idx = Math.max(0, items.findIndex((el) => el.dataset.page === (root.dataset.page || 'home')));
-      /* 不再假设每格等宽:按当前选中格的真实 rect 写指示条位置/宽度。
-       * 五格底栏 + 中文标签在窄屏/字体放大时可能不等宽,按 1/格数 算会歪。 */
-      const railRect = railItems.getBoundingClientRect();
-      const activeRect = items[idx].getBoundingClientRect();
-      if (!railRect.width || !activeRect.width) return;
+      /* 布局宽度只在这里(以及它被 ResizeObserver / resize 触发时)读一次。
+       * writeLens 每帧都要用它,直接在帧里读 clientWidth 会强制同步布局。 */
+      const bw = railItems.clientWidth;
+      if (bw > 0) boxW = bw;
+      const page = document.documentElement.dataset.page || 'home';
+      const idx = Math.max(0, items.findIndex((el) => el.dataset.page === page));
+      /* 不假设每格等宽:按当前选中格的真实 rect 定目标(五格 + 中文标签在窄屏 /
+       * 字体放大时可能不等宽)。收起态格子是 display:none,rect 为 0 → 整段跳过,
+       * 展开时再量一次(见下面 applyNavMode)。 */
+      if (!aimAt(items[idx])) return;
       railItems.style.setProperty('--m-nav-count', String(items.length));
       railItems.style.setProperty('--m-nav-i', String(idx));
-      railItems.style.setProperty('--m-nav-x', Math.round(activeRect.left - railRect.left) + 'px');
-      railItems.style.setProperty('--m-nav-w', Math.round(activeRect.width) + 'px');
+      if (!ready || prefersReducedMotion()) {
+        ready = true;
+        S.cx = S.tx; S.cw = S.tw; S.vx = 0; S.vw = 0;
+        writeLens();
+        return;
+      }
+      kick();
     };
-    syncNavIndicator();
-    /* 下一帧再挂过渡:首帧那次定位必须"本来就在那儿"(见上)。 */
-    requestAnimationFrame(() => railItems.setAttribute('data-nav-ready', ''));
+    syncNavIndicator = syncNav;
+    syncNav();
+
+    /* 换页时那一格:图标弹一下、标签落上来。只在真的换页的那 420ms 里挂,
+     * 首屏 / 重排 / 尺寸变化都不重播 —— 否则真正换页的那一次会被淹掉。 */
+    let switchingTimer = 0;
+    const flashSwitching = (): void => {
+      railItems.classList.add('is-switching');
+      window.clearTimeout(switchingTimer);
+      switchingTimer = window.setTimeout(() => railItems.classList.remove('is-switching'), 420);
+    };
+
+    /* ---- 按住:lift 起、透镜先到手指那一格、横拖 1:1 追 ---- */
+    let pressId = -1;
+    let pressStartX = 0;
+    let pressStartY = 0;
+    let cancelled = false;
+    /* 按住强度(1 → 0):手指离底栏越远越弱,抬手时低于 0.35 视为取消 */
+    let liftFade = 1;
+    let pressItem: HTMLElement | null = null;
+    let scrubbed = false;
+    let previewItem: HTMLElement | null = null;
+    let swallowClick = false;
+
+    const setPreview = (item: HTMLElement | null): void => {
+      if (previewItem === item) return;
+      previewItem?.classList.remove('is-preview');
+      previewItem = item;
+      previewItem?.classList.add('is-preview');
+      /* data-preview 让 CSS 知道"透镜此刻不在当前页那一格上":
+       * 预览格接管"选中"的颜色与字重,原来的当前页降回未选中档 ——
+       * 否则按下的一瞬间有两格同时亮着,读起来不知道该看哪一格。 */
+      if (previewItem) railItems.dataset.preview = '';
+      else delete railItems.dataset.preview;
+    };
+    /* is-lifting:透镜当前压着的那一格(按住的格 / 横拖时手指最近的格)。
+     * 它的图标按 lift 放大 —— 只放这一枚,两格同时变大读起来是"抖"。 */
+    let liftItem: HTMLElement | null = null;
+    const setLiftItem = (item: HTMLElement | null): void => {
+      if (liftItem === item) return;
+      liftItem?.classList.remove('is-lifting');
+      liftItem = item;
+      liftItem?.classList.add('is-lifting');
+    };
+    /* 越界反馈**不做在透镜上**:透镜一旦被橡皮筋拉出内框,首末两格就会露到胶囊外面
+     * (实测左端最明显,半个圆头悬在胶囊外)。越界只做两件事 ——
+     *   ① 整条胶囊朝手指方向倾(EDGE_MAX),松手弹回;
+     *   ② 触觉一记。
+     * 透镜自己严格夹在首末格中心之间,位置永远"在格子里"。 */
+
+    /* ---- 以下几何与手势判定照搬 Meta Astryx 的实现(只搬数学,不搬代码) ----
+     * packages/core/src/motion/rubberBand.ts + packages/lab/src/TabBar/tabBarModel.ts:
+     *   b = (1 - 1/(x·c/d + 1))·d,c = 0.55
+     *   lensTarget(x) = x 落在首末格心之间时就是 x;越界时用 b 阻尼。
+     * d(Astryx 的 lensEdgeDimension)是 10.5pt;我们的胶囊左右只有 6px 内边,
+     * 取 6 就够 —— 形状一样、幅度收小,透镜的头不会顶出胶囊。 */
+    const RUBBER_C = 0.55;
+    const RUBBER_D = 6;
+    const rubberBand = (over: number): number => {
+      const x = Math.abs(over);
+      const banded = (1 - 1 / ((x * RUBBER_C) / RUBBER_D + 1)) * RUBBER_D;
+      return over < 0 ? -banded : banded;
+    };
+    /* ---- 按压开始那一刻量一次几何,拖动期间**一个几何读都不做** ----
+     * origin = .rail 的横向中心。transform-origin 是 50% 100%,它在缩放里是不动点,所以
+     * 屏幕坐标 ↔ 布局坐标只有一条式子:layout = origin + (screen - origin) / navScale。
+     * 以前手指每动一下就 getBoundingClientRect ×6(格子 + items + 外壳),每次都会
+     * 强制同步布局 —— 真机上"拖一下卡一下"的主因就是它,不是弹簧。 */
+    const measureDragGeom = (): void => {
+      const s = navScale || 1;
+      const hostRect = (railHost ?? railItems).getBoundingClientRect();
+      const origin = hostRect.left + hostRect.width / 2;
+      const itemsRect = railItems.getBoundingClientRect();
+      dragGeom = {
+        origin,
+        itemsLeft: origin + (itemsRect.left - origin) / s,
+        barTop: hostRect.top,
+        barBottom: hostRect.bottom,
+        cells: visibleNavItems().map((el) => {
+          const r = el.getBoundingClientRect();
+          return { el, cx: origin + (r.left + r.width / 2 - origin) / s, w: r.width / s, page: el.dataset.page || '' };
+        }),
+      };
+    };
+    /** 缓存里离 x 最近的一格(布局坐标,相对 .rail-items) */
+    const nearestCell = (x: number) => {
+      const cells = dragGeom?.cells || [];
+      let best = cells[0] || null;
+      let bestD = Infinity;
+      for (const c of cells) {
+        const d = Math.abs(c.cx - dragGeom!.itemsLeft - x);
+        if (d < bestD) { bestD = d; best = c; }
+      }
+      return best;
+    };
+    let lastNear: HTMLElement | null = null;
+    let edgeTick = false;
+    /* 最近 120ms 的手指采样:松手时把"甩"的速度交给弹簧,
+     * 透镜才会顺着劲滑过去,而不是从静止重新起步(iOS 的 settle 会带手指初速)。 */
+    let moveSamples: { t: number; x: number }[] = [];
+    /* 最近一次手指在透镜坐标系里的位置(松手时用 nearestItem 判落点) */
+    let lastRaw = 0;
+    /* 触摸时"这次拖动不该切页"的标记:外壳的 touchend 会按坐标切页,要在这里拦掉 */
+    let suppressTouchNav = false;
+
+    railItems.addEventListener('pointerdown', (e) => {
+      if (e.button > 0) return;
+      const el = e.target as HTMLElement | null;
+      const item = el && el.closest ? el.closest<HTMLElement>('.rail-item') : null;
+      if (!item) return;
+      pressId = e.pointerId;
+      pressStartX = e.clientX;
+      pressStartY = e.clientY;
+      cancelled = false;
+      liftFade = 1;
+      pressItem = item;
+      scrubbed = false;
+      swallowClick = false;
+      /* 手指落在哪一格,透镜就先到哪一格 —— 这是"预览",松手不切页会弹回当前页。
+       * 按在选中格上不改预览色(它已经是当前页),但 lift 一样起:透镜外扩、
+       * 那一格的图标放大,是"手指确实碰到它了"的回执。 */
+      edgeTick = false;
+      moveSamples = [];
+      suppressTouchNav = false;
+      settling = false;
+      /* 整个手势期间只用这一份几何。必须在 aimAt 之前量:aimAt 不改几何,
+       * 但随后的 lift 会把整条放大 1.0488 —— 量在放大之前,映射才和 navScale 对得上。 */
+      measureDragGeom();
+      const activeEl = railItems.querySelector<HTMLElement>('.rail-item.is-active');
+      if (activeEl) {
+        const ac = dragGeom?.cells.find((c) => c.el === activeEl);
+        if (ac && dragGeom) lastRaw = ac.cx - dragGeom.itemsLeft;
+      }
+      setPreview(item.classList.contains('is-active') ? null : item);
+      setLiftItem(item);
+      /* press=true:预览走短线(0.26~0.43s,按距离),手指落下要立刻看见透镜过来。
+       * 轻点一下的落页会接着这条曲线走完(见 aimX 的“同一条曲线的终点”)——
+       * 所以它就是“点击切换”的真实手感,不是一段被丢弃的预览。 */
+      aimAt(item, true);
+      S.tpx = 0; S.tpy = 0;
+      if (!prefersReducedMotion()) { S.tl = 1; S.tf = 1; }
+      kick();
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (pressId === -1 || e.pointerId !== pressId) return;
+      const dx = e.clientX - pressStartX;
+      /* 10px 才算"开始拖":低于它是点击(Astryx 的 DRAG_SLOP,只看横向距离) */
+      if (!scrubbed && Math.abs(dx) < 10) return;
+      scrubbed = true;
+      dragging = true;
+      const geo = dragGeom;
+      if (!geo || !geo.cells.length) return;
+      const firstC = geo.cells[0];
+      const lastC = geo.cells[geo.cells.length - 1];
+      const lo = firstC.cx - geo.itemsLeft;
+      const hi = lastC.cx - geo.itemsLeft;
+      /* 手指坐标 → 透镜坐标系:减去整条的横向位移(--m-nav-pull,最多 ±5px),
+       * 再按不动点换算,最后减去 items 左沿。全程只碰缓存。 */
+      const pull = Math.round(S.px);
+      const raw = geo.origin + (e.clientX - pull - geo.origin) / navScale - geo.itemsLeft;
+      /* **连续跟手**:目标就是手指本身,越界才用橡皮筋。
+       * 以前是"吸附到手指所在那一格的格心",一次横拖就是"一格一跳" ——
+       * 无论弹簧多快,台阶感都在,读起来就是"生硬、阻尼太强"。连续之后
+       * 透镜在格与格之间也是跟着手指走的,松手才由落定弹簧收进最近那格。 */
+      ease.on = false;
+      S.tx = raw < lo ? lo + rubberBand(raw - lo) : raw > hi ? hi + rubberBand(raw - hi) : raw;
+      const nearCell = nearestCell(raw);
+      const near = nearCell ? nearCell.el : null;
+      /* 这里**不做**手指速度前馈:目标已经是连续的手指位置,前馈等于把弹簧
+       * 自己的跟随速度又加一遍 —— 稳态滞后没变(实测 600px/s 下 5.8px → 5.9px),
+       * 手指一停反而多冲 2px。前馈只对"阶跃目标"有意义,而阶跃已经被删掉了。
+       * 离手时的初速另有来源:endPress 用最近 120ms 的手指采样算(S.vx)。 */
+      /* 按住强度按"手指离底栏多远"衰减:贴着栏是 1,往上抬越多越弱,抬到 44px 外归零。
+       * 外壳上下沿也来自按下那一刻的量测 —— 这里再读一次 rect 就是又一次强制布局。 */
+      const dyOut = e.clientY < geo.barTop ? geo.barTop - e.clientY
+        : e.clientY > geo.barBottom ? e.clientY - geo.barBottom : 0;
+      /* 衰减范围:超出胶囊上下边 8px 开始变弱,220px 外才归零 ——
+       * 抬到屏幕中间(约 400px)才彻底松开,中途一直是"减弱"而不是"没了" */
+      const FADE_START = 8;
+      const FADE_END = 220;
+      liftFade = dyOut <= FADE_START ? 1 : Math.max(0, 1 - (dyOut - FADE_START) / (FADE_END - FADE_START));
+      if (!prefersReducedMotion()) {
+        S.tl = liftFade; S.tf = liftFade;
+        /* 整条跟着手走:手指移动量的 5%(横向)/ 6.5%(纵向),封顶 ±5 / ±3.5;
+         * 再按 lift 一起衰减 —— 只是"被牵了一下",不是整条跟着跑。 */
+        const PULL_X = 0.05, PULL_Y = 0.065, MAX_X = 5, MAX_Y = 3.5;
+        S.tpx = Math.max(-MAX_X, Math.min(MAX_X, (e.clientX - pressStartX) * PULL_X)) * liftFade;
+        S.tpy = Math.max(-MAX_Y, Math.min(MAX_Y, (e.clientY - pressStartY) * PULL_Y)) * liftFade;
+      }
+      lastRaw = raw;
+      moveSamples.push({ t: performance.now(), x: raw });
+      while (moveSamples.length > 2 && performance.now() - moveSamples[0].t > 120) moveSamples.shift();
+      const over = raw < lo ? raw - lo : raw > hi ? raw - hi : 0;
+      /* 划过一格给一次轻震(真机上"选到这一格"的主要反馈),首次到边也给一次 */
+      if (over !== 0 && !edgeTick) { edgeTick = true; haptic(3); } else if (over === 0) edgeTick = false;
+      if (near && near !== lastNear) { lastNear = near; haptic(4); }
+      if (nearCell) S.tw = Math.max(0, nearCell.w - LENS_PAD * 2);
+      setPreview(near && near.classList.contains('is-active') ? null : near);
+      setLiftItem(near);
+      kick();
+    });
+
+    const endPress = (e: PointerEvent): void => {
+      if (pressId === -1 || e.pointerId !== pressId) return;
+      const pressed = pressItem;
+      /* 只要真的横拖过(scrubbed),抬手一律按"横向最近的那一格"提交 ——
+       * 哪怕手指已经拖到底栏外面很远(强度淡到 0)。
+       * 之前用"强度 < 0.35 / 彻底淡出"当取消门槛:用户把手指拖到屏幕上松手
+       * (非常自然的一个动作)就会被判成不选、弹回原页(实测反复发生)。
+       * 现在取消只保留一种情况:按下后没产生横向拖动(scrubbed 为 false),那本来也不会提交。 */
+      const wasCancelled = cancelled;
+      if (wasCancelled) scrubbed = false;
+      pressId = -1;
+      pressItem = null;
+      cancelled = false;
+      dragging = false;
+      settling = true;
+      setPreview(null);
+      setLiftItem(null);
+      S.tl = 0;
+      S.tf = 0;
+      S.tpx = 0;
+      S.tpy = 0;
+      edgeTick = false;
+      /* 横拖到别的格再松手:iOS 的规则是"抬起点最近的那一格"。
+       * 这里对**鼠标和手指**都补一次 click —— 外壳那条按坐标的 touchend 兜底只在
+       * hooks.isMobile 为真时才挂,快速甩动时一旦它没接住,页面就"弹回去不选"
+       * (实测:一次甩到最右格,page 仍停在原页)。补发之后用 suppressTouchNav
+       * 把外壳的那一次拦掉,避免同一页导航两遍。 */
+      if (!wasCancelled && scrubbed && e.type === 'pointerup') {
+        /* 落点用**横向最近的一格**,不用 elementFromPoint:
+         * 快拖/斜拖时手指常常已经在胶囊外面(纵向飘出去、或越过两端),
+         * 那时候底下没有格子,按"手指下是什么"判就会判成"没得选",整次拖动作废。 */
+        const cellNear = nearestCell(lastRaw);
+        const target = cellNear?.el ?? null;
+        const activePage = railItems.querySelector<HTMLElement>('.rail-item.is-active')?.dataset.page || '';
+        if (target && target !== pressed && (cellNear?.page || '') !== activePage) {
+          /* 这次补发的 click 之后,浏览器还会把原生 click 送到共同祖先(.rail-items)——
+           * 而底栏"点空白处收起"正好认那个落点,所以先标脏、把下一次冒泡吞掉。 */
+          swallowClick = true;
+          suppressTouchNav = true;
+          window.setTimeout(() => { swallowClick = false; suppressTouchNav = false; }, 600);
+          target.click();
+        }
+      }
+      /* 把手指的甩劲交给弹簧:透镜顺着这个速度滑向落点,而不是从静止起步。
+       * 系数 0.55 是"还留着劲但不会冲过头"的位置(实测甩到相邻格正好一次小过冲)。 */
+      if (moveSamples.length >= 2) {
+        const first = moveSamples[0];
+        const last = moveSamples[moveSamples.length - 1];
+        const dt = (last.t - first.t) / 1000;
+        if (dt > 0.016) {
+          const v = (last.x - first.x) / dt;
+          /* 原样交给落定弹簧(Astryx 用抬起瞬间的屏幕速度,不折扣);±2200 只是护栏 */
+          S.vx = Math.max(-2200, Math.min(2200, v));
+        }
+      }
+      moveSamples = [];
+      /* 落定放到下一帧:触摸的 touchend(外壳按坐标切换页面)在 pointerup 之后紧跟到达,
+       * 立刻 syncNav 会让透镜先弹回原格、再滑向新格 —— 中间多一次假动作。
+       * 等这一帧过去,当前页已经定下来,透镜就直接落在该落的地方。 */
+      requestAnimationFrame(syncNav);
+      kick();
+    };
+    window.addEventListener('pointerup', endPress);
+    window.addEventListener('pointercancel', endPress);
+    /* 上面已经补发过 click(按最近格提交)时,外壳的 touchend 兜底还会按坐标再切一次:
+     * 在捕获阶段截住,让它连 .rail 都到不了 —— 否则同一页会被导航两遍、还可能被顶到顶部。 */
+    railItems.addEventListener('touchend', (e) => {
+      if (!suppressTouchNav) return;
+      e.stopPropagation();
+    }, true);
+    /* 横拖选格之后浏览器还会补一次 click,落点是两格的**共同祖先**(就是 .rail-items),
+     * 而底栏"点空白处收起"正好认这个落点 —— 必须把这一次吞掉,
+     * 否则横拖一次就把底栏收成圆钮了(实测必现)。 */
+    railItems.addEventListener('click', (e) => {
+      if (!swallowClick) return;
+      const t = e.target as HTMLElement | null;
+      /* 落在格子里的是我们自己补发的那一次(见 endPress),放行;真该吞的是
+       * 浏览器补到共同祖先上的那次 —— 不吞的话横拖一次就把底栏收成圆钮了。 */
+      if (t && t.closest && t.closest('.rail-item')) return;
+      swallowClick = false;
+      e.stopPropagation();
+    }, true);
+
     /* showPage 已经先改完 data-page 与 .is-active 再广播,所以这里只读状态、不推断方向 */
-    window.addEventListener('dfae:viewchange', syncNavIndicator);
-    /* CSS 晚到 / 字体加载 / 横竖屏切换都会改变格子宽度,重算一次避免停在旧位置 */
-    window.addEventListener('resize', syncNavIndicator);
+    window.addEventListener('dfae:viewchange', () => {
+      flashSwitching();
+      syncNav();
+    });
+    /* CSS 晚到 / 字体加载 / 横竖屏切换都会改变格子宽度,重算目标避免停在旧位置 */
+    window.addEventListener('resize', syncNav);
     if (typeof ResizeObserver !== 'undefined') {
-      new ResizeObserver(() => syncNavIndicator()).observe(railItems);
+      new ResizeObserver(() => syncNav()).observe(railItems);
     }
     if (document.fonts && document.fonts.ready) {
-      void document.fonts.ready.then(() => syncNavIndicator()).catch(() => undefined);
+      void document.fonts.ready.then(() => syncNav()).catch(() => undefined);
     }
+  }
+
+  /* ========================================================================
+   * 〇b、浮动胶囊底栏:展开 ⇄ 收起成一枚圆形按钮(FAB)
+   *
+   * 结构不动:导航格仍然是 .rail 里的 .rail-items / .rail-item(由 src/features/nav.ts
+   * 生成),这里只往里挂两颗自己造的按钮:
+   *   .m-rail-fold  胶囊右端的折叠钮 —— 把手边这一整条收成一枚圆钮
+   *   .m-rail-fab   收起后的圆钮本身(当前页图标 + 页名),点一下展开
+   * 形态写在 .rail 的 data-nav-mode 上,CSS 只认属性(mobile.css 第 11a 节);
+   * 状态存 localStorage(dfae.ui.mobileNav.v1:'pill' | 'fab'),刷新后保持原样。
+   *
+   * 为什么收起要留"当前页图标 + 页名":收成一枚纯图标按钮后用户会失去"我在哪一页"的
+   * 参照,而这一枚东西同时是"展开导航"的唯一入口 —— 它必须自己交代当前状态。
+   *
+   * 收起期间 .rail-items 是 display:none:格子没有 rect,指示器同步会整段跳过(见上面
+   * syncNav 的 items.length / railRect.width 判据),不会写出 0 宽的位置;
+   * 展开时再量一次,所以宽度变化不会把指示器落在旧坐标上。
+   * ====================================================================== */
+  const railEl = document.getElementById('appRail');
+  /* 当前会话的形态键:折叠 / 展开时写它。启动**不读**它 —— 启动读设置里的默认值
+   * (见下面的 navMode 初始化),否则"设置里的默认值"永远会被上次手动收起覆盖掉。 */
+  const NAV_MODE_KEY = 'dfae.ui.mobileNav.v1';
+
+  if (railEl && railItems) {
+    const foldBtn = document.createElement('button');
+    foldBtn.type = 'button';
+    foldBtn.className = 'm-rail-fold';
+    foldBtn.title = '收起导航';
+    foldBtn.setAttribute('aria-label', '把底部导航收成一枚圆形按钮');
+    foldBtn.innerHTML =
+      '<svg class="bi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"' +
+      ' stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+      '<path d="m6 9 6 6 6-6"/></svg>';
+
+    const fab = document.createElement('button');
+    fab.type = 'button';
+    fab.className = 'm-rail-fab';
+    fab.innerHTML = '<span class="m-rail-fab-ico"></span><span class="m-rail-fab-text"></span>';
+    const fabIco = fab.querySelector<HTMLElement>('.m-rail-fab-ico')!;
+    const fabText = fab.querySelector<HTMLElement>('.m-rail-fab-text')!;
+
+    /* 顺序无关(两颗都是绝对定位 / 参与 .rail 的横排),但把折叠钮放在最后,
+     * DOM 顺序与视觉顺序一致 —— 读屏与外接键盘的 Tab 顺序才跟着往右走。 */
+    railEl.appendChild(foldBtn);
+    railEl.appendChild(fab);
+
+    /* 手机底栏的短标签:320px 宽下五格各 48px,「动画编辑器」五个字(约 53px)
+     * 会被省略成「动画编…」。底栏用两字短名,完整名字仍留在 title 上(桌面端不动)。
+     * 表里没有的页面返回空串,调用方退回它自己的原文案 —— 新增功能不该被这里截断。 */
+    const MOBILE_NAV_LABELS: Record<string, string> = {
+      home: '主页', editor: '编辑器', image: '图片', logs: '日志', settings: '设置', about: '关于',
+    };
+    const navLabel = (page: string): string => MOBILE_NAV_LABELS[page] || '';
+    const activeItem = (): HTMLElement | null =>
+      railItems.querySelector<HTMLElement>('.rail-item.is-active');
+
+    /** FAB 的图标与页名跟着当前页走:图标直接克隆选中格的那一枚(同一套 Lucide 图标,
+     *  不另画一套)。克隆而不是引用原节点 —— 原节点在 .rail-items 里,收起时不可见。 */
+    const syncFab = (): void => {
+      const active = activeItem();
+      const svg = active?.querySelector('svg');
+      if (svg) fabIco.replaceChildren(svg.cloneNode(true));
+      const page = active?.dataset.page || '';
+      const text = active?.querySelector('span')?.textContent?.trim() || navLabel(page) || '导航';
+      if (fabText.textContent !== text) fabText.textContent = text;
+      const label = '展开底部导航(当前:' + text + ')';
+      if (fab.title !== label) {
+        fab.title = label;
+        fab.setAttribute('aria-label', label);
+      }
+    };
+
+    /* 启动形态 = 设置里的「底栏默认展开」,不是上一次手动收起的结果。
+     * 老版本只有会话键,readNavDefault() 在 prefs 里做了一次迁移。 */
+    let navMode: 'pill' | 'fab' = loadSettings().navExpanded ? 'pill' : 'fab';
+
+    /* 换形态时进来的那一半缩放落位(mobile.css 的 m-fab-in / m-pill-in 只认这个属性)。
+     * 首屏那次 applyNavMode 不挂:外壳出现已经有 m-nav-enter 了,再叠一次是白播。 */
+    let modeBootstrapped = false;
+    let swapTimer = 0;
+    const markModeSwap = (): void => {
+      if (!modeBootstrapped || prefersReducedMotion()) return;
+      railEl.dataset.modeSwap = '';
+      window.clearTimeout(swapTimer);
+      swapTimer = window.setTimeout(() => { delete railEl.dataset.modeSwap; }, 320);
+    };
+
+    const applyNavMode = (mode: 'pill' | 'fab', persist: boolean): void => {
+      const changed = railEl.dataset.navMode !== mode;
+      navMode = mode;
+      railEl.dataset.navMode = mode;
+      if (persist) {
+        try { localStorage.setItem(NAV_MODE_KEY, mode); } catch { /* 存不下就只在本次生效 */ }
+      }
+      if (changed) markModeSwap();
+      modeBootstrapped = true;
+      syncFab();
+      /* 展开的那一帧里格子宽度才刚成立:放到下一帧量,指示器直接落在正确位置
+       * (这一步同时给 .rail-items 换了宽度,联动重排由它自己触发一次)。 */
+      if (mode === 'pill') requestAnimationFrame(() => syncNavIndicator?.());
+    };
+
+    /* 收起后的圆钮:按住时跟着手指轻微位移(最多 6px)并放大一点点,松手弹回。
+     * 它是"一整条导航"的唯一代表,按下去没反应会让人以为卡了。 */
+    let fabDown = false;
+    let fabOriginX = 0;
+    let fabOriginY = 0;
+    /* 最近一次"由 pointerup 兜底展开"的时间戳:挡住随后补发的 click */
+    let fabSettleAt = 0;
+    /* ---- 圆钮的按住跟手:两条弹簧,和胶囊同一套物理 ----
+     * 位移与放大都写在 .rail 上(不是圆钮自己):壳和圆钮是两层,只动圆钮会露出
+     * 底下那张"第二个圆片"。CSS 只读 --m-fab-pull / --m-fab-scale,**不挂 transition**
+     * —— transition 只有终点,手指拖动时什么都还没发生(原来只写一个 4px 的 translate
+     * 再加 140ms 过渡,真机上等于没有反馈)。
+     * 跟手取手指位移的 0.35 倍、封顶 ±8:圆钮右沿离屏幕只有 16px,再大就被推出去了。 */
+    const FAB_FOLLOW = springOf(0.12, 0.75);   /* 按住:略欠阻尼,有一点惯性 */
+    const FAB_BACK = springOf(0.28, 0.62);     /* 松手:软着陆 */
+    const FAB_PULL = 0.35;
+    const FAB_MAX = 8;
+    const FAB_SCALE = 1.06;
+    const fabS = { x: 0, y: 0, sc: 1, vx: 0, vy: 0, vs: 0, tx: 0, ty: 0, ts: 1 };
+    let fabRaf = 0;
+    let fabLast = 0;
+    let fabAcc = 0;
+    let fabPullStr = '';
+    let fabScaleStr = '';
+    const writeFab = (): void => {
+      const pull = Math.round(fabS.x) + 'px, ' + Math.round(fabS.y) + 'px';
+      if (pull !== fabPullStr) { fabPullStr = pull; railEl.style.setProperty('--m-fab-pull', pull); }
+      const sc = fabS.sc.toFixed(3);
+      if (sc !== fabScaleStr) { fabScaleStr = sc; railEl.style.setProperty('--m-fab-scale', sc); }
+    };
+    const fabFrame = (now: number): void => {
+      fabRaf = 0;
+      fabAcc += Math.min(0.064, (now - fabLast) / 1000);
+      fabLast = now;
+      const h = 1 / 240;
+      const sp = fabDown ? FAB_FOLLOW : FAB_BACK;
+      while (fabAcc >= h) {
+        fabAcc -= h;
+        fabS.vx += (-sp.k * (fabS.x - fabS.tx) - sp.c * fabS.vx) * h;
+        fabS.x += fabS.vx * h;
+        fabS.vy += (-sp.k * (fabS.y - fabS.ty) - sp.c * fabS.vy) * h;
+        fabS.y += fabS.vy * h;
+        fabS.vs += (-sp.k * (fabS.sc - fabS.ts) - sp.c * fabS.vs) * h;
+        fabS.sc += fabS.vs * h;
+      }
+      writeFab();
+      const still = Math.abs(fabS.x - fabS.tx) < 0.05 && Math.abs(fabS.vx) < 0.6
+        && Math.abs(fabS.y - fabS.ty) < 0.05 && Math.abs(fabS.vy) < 0.6
+        && Math.abs(fabS.sc - fabS.ts) < 0.001 && Math.abs(fabS.vs) < 0.02;
+      if (!still) { fabRaf = requestAnimationFrame(fabFrame); return; }
+      fabS.x = fabS.tx; fabS.y = fabS.ty; fabS.sc = fabS.ts;
+      fabS.vx = 0; fabS.vy = 0; fabS.vs = 0;
+      writeFab();
+      if (!fabDown) railEl.classList.remove('is-fab-pressing');
+    };
+    const kickFab = (): void => {
+      if (fabRaf) return;
+      fabLast = performance.now();
+      fabAcc = 0;
+      fabRaf = requestAnimationFrame(fabFrame);
+    };
+    fab.addEventListener('pointerdown', (e) => {
+      if (navMode !== 'fab') return;
+      fabDown = true;
+      fabOriginX = e.clientX;
+      fabOriginY = e.clientY;
+      if (!prefersReducedMotion()) {
+        /* 按下从"当前值"继续跑,不归零 —— 快速连按时不会闪一下 */
+        fabS.tx = 0; fabS.ty = 0; fabS.ts = FAB_SCALE;
+        railEl.classList.add('is-fab-pressing');
+        kickFab();
+      }
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!fabDown) return;
+      const dx = (e.clientX - fabOriginX) * FAB_PULL;
+      const dy = (e.clientY - fabOriginY) * FAB_PULL;
+      fabS.tx = Math.max(-FAB_MAX, Math.min(FAB_MAX, dx));
+      fabS.ty = Math.max(-FAB_MAX, Math.min(FAB_MAX, dy));
+      kickFab();
+    });
+    const endFabPress = (): void => {
+      if (!fabDown) return;
+      fabDown = false;
+      fabS.tx = 0; fabS.ty = 0; fabS.ts = 1;
+      kickFab();   /* is-fab-pressing 由 fabFrame 在停稳后摘掉 */
+    };
+    window.addEventListener('pointerup', endFabPress);
+    window.addEventListener('pointercancel', endFabPress);
+
+    foldBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      haptic(6);
+      applyNavMode('fab', true);
+    });
+    fab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (performance.now() - fabSettleAt < 400) return;   /* pointerup 兜底已经展开过 */
+      haptic(6);
+      applyNavMode('pill', true);
+    });
+    /* ---- 收起后的圆钮:不能只靠 click 合成 ----
+     * 真机上点不动的那一颗就是这里:按下时 .rail 自己改了 transform(跟手位移 + 1.05),
+     * WebView 不一定还会补发 click;而圆钮又没有其它入口,于是一整条导航就"点不开"。
+     * 底栏格子早就改成"pointerup 按坐标兜底"(start-screen.ts),这里补同一条:
+     * pointerup 落在圆钮里(可点区比视觉圆大 6px)、且没怎么移动,就直接展开。
+     * 用时间戳挡住紧随其后的那次 click,避免开了又关。 */
+    railEl.addEventListener('pointerup', (e) => {
+      if (navMode !== 'fab') return;
+      if (!fabDown) return;                                  /* 这一下不是按在圆钮上的 */
+      if (performance.now() - fabSettleAt < 400) return;
+      /* 手指已经带着圆钮走了 12px 以上 = 按住拖走,不是点击。
+       * 不判这一条会误判:按住时圆钮自己位移了 ±8、又放大了 1.06,
+       * 抬手点很容易仍落在"命中区"里 —— 实测拖走 40px 松手也照样展开。 */
+      if (Math.hypot(e.clientX - fabOriginX, e.clientY - fabOriginY) > 12) return;
+      const r = fab.getBoundingClientRect();
+      const pad = 6;
+      if (e.clientX < r.left - pad || e.clientX > r.right + pad) return;
+      if (e.clientY < r.top - pad || e.clientY > r.bottom + pad) return;
+      fabSettleAt = performance.now();
+      haptic(6);
+      applyNavMode('pill', true);
+    });
+    /* 展开之后浏览器还会补发一次 click —— 这时胶囊已经铺开,**折叠钮正好落在
+     * 刚才那颗圆钮的位置上**,于是一次点击变成"展开又立刻折回去"(实测:mode 一直是 fab,
+     * 用户看到的就是"小圆片点不动")。捕获阶段把这一次整个吃掉。 */
+    railEl.addEventListener('click', (e) => {
+      if (performance.now() - fabSettleAt > 400) return;
+      e.stopPropagation();
+      e.preventDefault();
+    }, true);
+    /* 点胶囊的空白处也收起(只剩折叠钮时不必非点它)。判据是"落在 .rail 或 .rail-items
+     * 本体上":点在格子上会冒泡成 .rail-item,那是切页,不能顺手收起。 */
+    railEl.addEventListener('click', (e) => {
+      if (navMode !== 'pill') return;
+      const t = e.target as HTMLElement | null;
+      if (!t || t === foldBtn || t === fab) return;
+      if (t.closest('.rail-item') || t.closest('.m-rail-fab') || t.closest('.m-rail-fold')) return;
+      if (t === railEl || t === railItems) applyNavMode('fab', true);
+    });
+    /* 设置页拨「底栏默认展开」之后**立刻**换形态(用户要看得见自己拨了什么)。
+     * 这里不写运行时键:persist=false —— 运行时键表达的是"当前会话",
+     * 而拨这个开关表达的是"下次启动",两者各管各的,互相不回写。 */
+    let navPrefBefore = loadSettings().navExpanded;
+    onSettingsChange((next) => {
+      if (next.navExpanded === navPrefBefore) return;
+      navPrefBefore = next.navExpanded;
+      applyNavMode(next.navExpanded ? 'pill' : 'fab', false);
+    });
+
+    /* 切页后 FAB 的图标 / 页名要跟着变;展开态照旧(不因为切页自动收起或自动展开) */
+    window.addEventListener('dfae:viewchange', () => {
+      syncFab();
+    });
+    /* 键盘:Esc 收起(Esc 在这个应用里是"退出当前浮层"的通用键,底栏收起是同一语义) */
+    railEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && navMode === 'pill' && railEl.contains(document.activeElement)) {
+        applyNavMode('fab', true);
+      }
+    });
+
+    for (const item of Array.from(railEl.querySelectorAll<HTMLElement>('.rail-item'))) {
+      const span = item.querySelector<HTMLElement>('span');
+      if (!span) continue;
+      const short = navLabel(item.dataset.page || '');
+      if (!short || !span.textContent) continue;
+      if (span.dataset.full === undefined) span.dataset.full = span.textContent;
+      if (span.textContent !== short) span.textContent = short;
+    }
+
+    applyNavMode(navMode, false);
   }
 
   /* ========================================================================
@@ -285,11 +1221,19 @@ export function initMobileUI(hooks: MobileHooks): void {
    * .preview-stage.is-interacting)。用"确保 + 收尾"而不是加法计数:任何一条在动视图的
    * 路径都可能被另一条打断(拖到一半触发复位、松手回弹接住惯性),计数会漏;
    * 而这里的状态本来就是二值的 —— 只要还有手指在台上、或者还有动画在跑,就不该摘。 */
+  /* 同时在 <html> 上挂一个 is-gesturing:浮动胶囊压在画布下缘(横屏停靠时尤其明显),
+   * 而它身上有 backdrop-filter —— 画布每动一帧,那一层就要重算一次背景模糊。
+   * 收掉模糊换成不透明底(mobile.css 的「手势期间」那条)是零侵入的:
+   * 手势开始 / 结束各写一次类,移动过程里只读类名(状态本来就是二值的)。 */
   function ensureInteracting(): void {
-    if (!stage.classList.contains('is-interacting')) stage.classList.add('is-interacting');
+    if (stage.classList.contains('is-interacting')) return;
+    stage.classList.add('is-interacting');
+    root.classList.add('is-gesturing');
   }
   function settleInteracting(): void {
-    if (pts.size === 0) stage.classList.remove('is-interacting');
+    if (pts.size !== 0) return;
+    stage.classList.remove('is-interacting');
+    root.classList.remove('is-gesturing');
   }
 
   /** 直接补间到目标视图(复位用:缩放与平移各自线性到位) */
@@ -427,7 +1371,7 @@ export function initMobileUI(hooks: MobileHooks): void {
     stopViewAnim();
     /* 手势期间给画布挂一层独立合成层(见 mobile.css 的 .is-interacting):
      * 平移不必重绘整幅 SVG。松手就摘掉,不常驻占贴图。 */
-    stage.classList.add('is-interacting');
+    ensureInteracting();
     /* 新的手势从一次干净的量算开始(舞台上一次量是拖面板之前量的,高度已经变了) */
     invalidateStageRect();
     pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -575,8 +1519,8 @@ export function initMobileUI(hooks: MobileHooks): void {
       return;
     }
 
-    /* 全部手指都抬起来了:手势结束,摘掉合成分层(不常驻) */
-    stage.classList.remove('is-interacting');
+    /* 全部手指都抬起来了:手势结束,摘掉合成分层与胶囊的临时去模糊(都不常驻) */
+    settleInteracting();
     window.clearTimeout(longPress);
     longPress = 0;
     const dur = performance.now() - downAt;

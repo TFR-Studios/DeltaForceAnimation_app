@@ -104,6 +104,104 @@
   white-space: nowrap;
 }
 
+/* ---------- 关于与更新(原关于页并入后的卡片) ---------- */
+/* 渠道与版本号同格显示:版本是主读数,渠道说明"这是哪一套构建" */
+.settings-page .settings-value-channel {
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+/* 检查更新的一行结论 + 进行中的扫描条。状态色只出现在这里(需要处理 / 失败),
+ * "已是最新"刻意用中性色 —— --ok 只留给导出成功。 */
+.settings-page .settings-update {
+  position: relative;
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 0 0 var(--sp-1);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.settings-page .settings-update[data-state='latest'] { color: var(--text-2); }
+.settings-page .settings-update[data-state='available'] { color: var(--warn); }
+.settings-page .settings-update[data-state='error'] { color: var(--danger); }
+/* 进行中:2px 的扫描条(与开始页那条同一语义 —— 进度未知,但还在走)。
+ * 只动 transform,不碰宽度,不触发布局;减少动效下退回一条静态细线。 */
+.settings-page .settings-update[data-state='checking'] {
+  padding-bottom: var(--sp-2);
+}
+.settings-page .settings-update[data-state='checking']::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--line);
+  overflow: hidden;
+  border-radius: var(--r-pill);
+}
+.settings-page .settings-update[data-state='checking']::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  bottom: 0;
+  left: 0;
+  width: 32%;
+  height: 2px;
+  background: var(--brand);
+  border-radius: var(--r-pill);
+  transform: translateX(-110%);
+  animation: settings-update-scan 1.1s linear infinite;
+}
+@keyframes settings-update-scan {
+  from { transform: translateX(-110%); }
+  to { transform: translateX(340%); }
+}
+/* 设备快照:等宽小字、可选中复制,独占整行(它本身是长文本) */
+.settings-page .settings-device {
+  grid-column: 1 / -1;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  padding: var(--sp-2);
+  color: var(--text-3);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+/* 项目主页:两个文字链接 + 分隔符,与其它行的读数同一基线 */
+.settings-page .settings-links {
+  color: var(--text-3);
+  font-size: 12.5px;
+}
+.settings-page .settings-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--h-sm);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-decoration: none;
+  border-radius: var(--r-sm);
+  transition: color var(--dur) var(--ease);
+}
+.settings-page .settings-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.settings-page .settings-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.settings-page .settings-sep { color: var(--line-strong); }
+/* 结论行里的行内链接(「发现新版本 … 前往下载」):与文字留一口气,不贴在前一句最后一个字上 */
+.settings-page .settings-update .settings-link { margin-left: var(--sp-1); }
+
 /* ---------- 按钮(原生,自绘) ---------- */
 .settings-page .settings-btn {
   display: inline-flex;
@@ -288,7 +386,7 @@
 /* 真控件铺满整个命中区但完全透明:键盘、读屏、点击都走它 */
 .settings-page .settings-switch-input {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   margin: 0;
@@ -394,6 +492,8 @@
   }
   .settings-page .settings-value { text-align: left; }
   .settings-page .settings-path { max-width: 100%; }
+  /* 设备快照在窄屏放开内边距:一行读数本身就会折行,再收边只会更碎 */
+  .settings-page .settings-device { padding: var(--sp-2) var(--sp-2); }
   /* 触屏命中区 40:按钮与下拉直接 40 高;分段控件靠 34 高的按钮 + 2px 内边距 + 1px 描边凑到 40 */
   .settings-page .settings-btn,
   .settings-page .settings-select {
@@ -429,6 +529,13 @@
   }
   .settings-page .settings-switch-input:checked ~ .settings-switch-track .settings-switch-knob {
     transform: translateX(18px);
+  }
+  /* 检查更新的扫描条:不画移动,退回一条占满整行的静态线(信息不丢) */
+  .settings-page .settings-update[data-state='checking']::before {
+    animation: none;
+    transform: none;
+    width: 100%;
+    background: var(--line-strong);
   }
 }
 

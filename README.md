@@ -7,7 +7,7 @@
 
 | 平台 | 外壳 | 发布形态 | 入口 |
 |---|---|---|---|
-| **Windows**(主推) | Electron 31.7.7 / Chromium 126 | 免安装目录 **296 MB** / 便携版单文件 **~88 MB** / 一键安装包 **~88 MB** | 双击 **`启动应用.bat`**,或直接跑 `release\win-unpacked\三角洲行动动画编辑器.exe` |
+| **Windows**(主推) | Electron 31.7.7 / Chromium 126 | 免安装目录 **296 MB** / 便携版单文件 **~88 MB** / 安装包 **~88 MB** | 双击 **`启动应用.bat`**,或直接跑 `release\win-unpacked\三角洲行动动画编辑器.exe` |
 | **Android 手机 / 平板** | Tauri v2 / 系统 WebView | debug APK(内测包,**288 MB**) | `npm run tauri android build -- --apk`(见 [Android 端](#android-端tauri-v2)) |
 | Windows(Tauri 外壳) | Tauri v2 / WebView2 | 与 Android 同一份 Rust 外壳 | `npm run tauri build` —— **不是发布形态**,桌面请用 Electron 那套 |
 
@@ -100,22 +100,32 @@ release\DeltaForceAnimationEditor-Portable-<版本>.exe        (约 88 MB)
 单个 exe,拷贝/U 盘/发人都方便。**它每次启动都要先把自己解压到 `%TEMP%\DeltaForceAnimationEditor`** ——
 这台机器上实测 **65 秒**才出界面(解压 170 MB + 杀软扫描,机器不同差别很大),所以:
 
-- 想要「双击就开、有进度条、能 Alt+Tab」→ 用下面的**一键安装包**(装一次,之后启动约 1 秒);
+- 想要「双击就开、有进度条、能 Alt+Tab」→ 用下面的**安装包**(装一次,之后启动约 1 秒);
 - 只想解压一次、以后都快 → 用**免安装版**(上面方式一)。
 
 > 解压那段时间屏幕上那张 460×272 的图由 NSIS 解包器显示(`build/splash.bmp`),**它不会有动画**:
 > NSIS 解压是阻塞的,这一阶段没有任何东西能重绘窗口;而且它的窗口是 toolwindow —— 任务栏没有按钮、
 > Alt+Tab 里也看不到。这是便携版形态的固有限制,不是漏做。
 
-### 方式三:一键安装包
+### 方式三:安装包(向导)
 
 ```text
 release\DeltaForceAnimationEditor-Setup-<版本>.exe
 ```
 
-双击即装(装到当前用户目录,不需要管理员权限),安装器是标准 NSIS 窗口:**有真实进度条、任务栏有按钮、
-Alt+Tab 可见**;装完自动启动,之后从开始菜单/桌面快捷方式打开约 1 秒 —— 不再有解压等待。
-不想用了在「设置 → 应用」里正常卸载(用户数据目录默认保留)。
+双击进向导,三步装完:
+
+1. **为谁安装** —— 默认「仅当前用户」(%LOCALAPPDATA%\Programs\delta-force-animation-editor-desktop,不弹 UAC);选「所有用户」才提权;
+2. **安装位置** —— 可以改路径;已经装过的话,这一页默认就是旧版的目录(自动识别,见下);
+3. **安装选项** —— 勾选要不要建桌面 / 开始菜单快捷方式(默认沿用上次:以前删过就不再建)。
+
+**覆盖安装**:向导启动时会查三处 —— 安装标记键(安装器自己写的 InstallLocation)、系统卸载项、
+默认安装目录;命中就把安装位置预填到旧目录,装之前先静默跑一遍旧版卸载程序,再覆盖安装。
+用户数据、下载记录、导出设置都保留,不会出现两个版本并存。
+
+安装器是标准 NSIS 窗口:**有真实进度条、任务栏有按钮、Alt+Tab 可见**;装完自动启动,
+之后从开始菜单/桌面快捷方式打开约 1 秒 —— 不再有解压等待。不想用了在「设置 → 应用」里正常卸载
+(用户数据目录默认保留)。
 
 ### 方式四:开发模式(改代码时用)
 
@@ -350,7 +360,7 @@ npm install        # 装依赖(含 Electron 31.7.7、electron-builder 24.13.3)
 npm run build      # 类型检查 + Vite 构建 → dist/
 npm run icons      # public/logo.svg → build/icon.ico + icon.png;并把 electron/portable-splash.html
                    # 渲染成 build/splash.bmp(便携版解压时那张图)。换 logo / 改那张图后才需要重跑
-npm run dist       # 打包:免安装目录 + 便携版单文件 + 一键安装包,结束后清理旧版本包
+npm run dist       # 打包:免安装目录 + 便携版单文件 + 安装包,结束后清理旧版本包
 ```
 
 `npm run dist` 的产物:
@@ -361,7 +371,7 @@ release\
 │   ├── 三角洲行动动画编辑器.exe                #   172.8 MB,带自定义图标与版本信息
 │   └── resources\app\{dist,electron,package.json}
 ├── DeltaForceAnimationEditor-Portable-<版本>.exe  # 便携版单文件(约 88 MB,每次启动先解包)
-├── DeltaForceAnimationEditor-Setup-<版本>.exe     # 一键安装包(约 88 MB,有进度条、装完启动 1 秒)
+├── DeltaForceAnimationEditor-Setup-<版本>.exe     # 安装包(约 88 MB,向导:可选路径 / 覆盖安装 / 快捷方式)
 └── smoke\                                     # 自检报告(跑过 app:smoke 才有)
 ```
 
@@ -412,8 +422,10 @@ export default {
 
 | 配置 | 值 | 为什么 |
 |---|---|---|
-| `win.target` | `dir` + `portable` + `nsis` | 三种形态各管一件事:**dir** = 免安装目录(解压即用、启动快),**portable** = 单文件随身带(代价是每次启动先解包),**nsis** = 一键安装包(装一次之后启动 1 秒,安装器有真实进度条、任务栏可见)。 |
-| `nsis.oneClick` / `perMachine` | `true` / `false` | 一键安装、装到当前用户(`%LOCALAPPDATA%\Programs\…`,不弹 UAC),装完自动启动;卸载走系统「应用和功能」。 |
+| `win.target` | `dir` + `portable` + `nsis` | 三种形态各管一件事:**dir** = 免安装目录(解压即用、启动快),**portable** = 单文件随身带(代价是每次启动先解包),**nsis** = 安装包(装一次之后启动 1 秒;向导可选安装路径、可勾快捷方式)。 |
+| `nsis.oneClick` / `perMachine` / `allowToChangeInstallationDirectory` | `false` / `false` / `true` | 向导式安装:先选「为所有用户 / 仅当前用户」,再选安装目录。默认装到当前用户(`%LOCALAPPDATA%\Programs\…`,`perMachine: false` 时不弹 UAC),选「所有用户」才提权;卸载走系统「应用和功能」。 |
+| `nsis.include` | `build/installer.nsh` | 安装器定制脚本。`createDesktopShortcut` / `createStartMenuShortcut` 因此都是 `false` —— 快捷方式改由它按用户在「安装选项」页的勾选来建;不这么做的话 electron-builder 会在选项页之前无条件建好,勾选框就没有意义。 |
+| `build/installer.nsh` 做什么 | 识别 + 选项页 + 快捷方式 | `customInit` 三路识别旧版本(安装标记键 / 卸载项 / 默认目录)并把目录页预填到旧位置;`customPageAfterChangeDir` 加「安装选项」页;快捷方式的创建与卸载清理都在这里。`--updated`(覆盖安装分支)与 `--keep-shortcuts`(升级卸载保留快捷方式)是 electron-builder 自己生成的开关;应用内更新走 `/S --updated --force-run`。 |
 | `portable.splashImage` | `build/splash.bmp` | 便携版解包时那张静态图。NSIS 解包是阻塞的,所以只能是静态图(详见[快速上手](#方式二便携版单文件))。 |
 | `portable.splashImage` 的尺寸 | 460×272 | NSIS 会把 BgImage 窗口调成图片尺寸;图由 `electron/portable-splash.html` 按这个尺寸渲染(见 `electron/make-icons.mjs`),改一边必须同步另一边。 |
 | `asar` | `false` | ⚠️ electron-builder 会警告"不建议关闭 asar"。这里是有意为之:产物是 400+ 个静态资源文件,关掉 asar 后 `resources\app\dist\` 保持普通目录,方便核对/热替换产物,也避开 asar 路径下的一些边角问题。 |
@@ -451,7 +463,7 @@ export default {
 
 | 附件 | 说明 |
 |---|---|
-| `DeltaForceAnimationEditor-Setup-<版本>.exe` | Windows 一键安装包(**推荐**,有进度条、装完启动 1 秒) |
+| `DeltaForceAnimationEditor-Setup-<版本>.exe` | Windows 安装包(**推荐**,向导可选安装路径、覆盖安装,装完启动 1 秒) |
 | `DeltaForceAnimationEditor-Portable-<版本>.exe` | Windows 便携版单文件(每次启动先解包) |
 | `DeltaForceAnimationEditor-<版本>-x64-win-unpacked.zip` | Windows 免安装版 |
 | `dfae-<版本>-arm64-v8a.apk` | Android release 签名包(约 27 MB) |
@@ -886,11 +898,11 @@ npm run app:smoke:export       # 再加一次真实的 MP4 导出与落盘校验
 
 **Q:便携版为什么每次启动都慢?**
 它**每次**都要先把自己(约 170 MB 文件)解压到 `%TEMP%\DeltaForceAnimationEditor` —— 这台机器上实测 **65 秒**才出界面(解压 + 杀软扫描,机器差异很大)。
-着急用就别用便携版:装一次**一键安装包**(之后启动约 1 秒),或者解压一次**免安装版**(之后双击 exe 就是 1 秒级)。
+着急用就别用便携版:装一次**安装包**(之后启动约 1 秒),或者解压一次**免安装版**(之后双击 exe 就是 1 秒级)。
 
 **Q:便携版解压时那张图为什么不动?能不能让它出现在任务栏?**
 不能,这是 NSIS 解包器的固有限制(不是本应用画的):解压期间是阻塞执行的,没有任何东西能重绘那个窗口,所以它只能是一张静态图;它的窗口是 toolwindow,任务栏没有按钮、Alt+Tab 里也没有。
-要"有进度条、能 Alt+Tab",用**一键安装包** —— 那是标准 NSIS 安装窗口,进度条是真在动的,装完就不用再解包了。
+要"有进度条、能 Alt+Tab",用**安装包** —— 那是标准 NSIS 安装窗口,进度条是真在动的,装完就不用再解包了。
 
 **Q:能出 macOS / Linux 版吗?**
 外壳代码是跨平台的(Electron),但图标与打包配置目前只做了 Windows。在对应平台上改 `build` 里的 target 即可,`make-icons.mjs` 生成的 ICO 也需要换成 icns/png。

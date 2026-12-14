@@ -86,3 +86,9 @@ animations/animation_6/images/*.mp4
 /tools/fixtures/icons/
 # 本机专属模块的架构笔记(与上面的源码一起留在本机)
 /docs/LOCAL_MODULES.md
+
+# 素材构建的下载缓存(可重跑 tools/build-opcard-assets.py 重建)
+/.cache/
+
+# 本地临时脚本与中间产物
+/.tmp/

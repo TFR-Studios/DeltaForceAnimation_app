@@ -63,7 +63,12 @@ async function openPage(opts) {
   return { page, errs };
 }
 
-const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) => {
+/* 只量导航格与收起按钮上的图标:胶囊右端的 .m-rail-fold(15px)与收起后的
+ * .m-rail-fab(18px)是移动端外壳的"导航形态控件",不属于 nav 图标体系,
+ * 尺寸本来就与 19px 的导航图标不同,混进来会把"底栏图标 19×19"判成失败。 */
+const iconProbe = () => [...document.querySelectorAll('.rail .bi')]
+  .filter((svg) => svg.closest('.rail-item, .rail-toggle'))
+  .map((svg) => {
   const cs = getComputedStyle(svg);
   const rect = svg.getBoundingClientRect();
   return {
@@ -81,14 +86,14 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
   };
 });
 
-/* 桌面:展开态 —— 九格(2026-11 起多了「图片编辑器 / 图标提取 / 设置」)、统一笔画、图标与文字 10px */
+/* 桌面:展开态 —— 八格(2026-11 起多了「图片编辑器 / 图标提取 / 设置」,「关于」已并入设置)、统一笔画、图标与文字 10px */
 {
   const { page, errs } = await openPage({ bridge: true, viewport: { width: 1480, height: 940, deviceScaleFactor: 1 } });
   const items = await page.evaluate(() => [...document.querySelectorAll('.rail-item')]
     .filter((b) => b.getBoundingClientRect().width > 0)
     .map((b) => b.dataset.page));
-  check('桌面:导航是 主页/动画编辑器/图片编辑器/音频/图标提取/日志/下载列表/关于/设置 九格',
-    JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'about', 'settings']), JSON.stringify(items));
+  check('桌面:导航是 主页/动画编辑器/图片编辑器/音频/图标提取/日志/下载列表/设置 八格(无关于)',
+    JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'settings']), JSON.stringify(items));
 
   if (await page.evaluate(() => document.documentElement.dataset.rail === 'collapsed')) {
     await page.click('#railToggle');
@@ -97,7 +102,7 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
 
   const icons = await page.evaluate(iconProbe);
   const railIcons = icons.filter((i) => i.owner !== 'toggle');
-  check('桌面:九枚导航图标 + 收起按钮各有一枚', railIcons.length === 9 && icons.some((i) => i.owner === 'toggle'), JSON.stringify(icons.map((i) => i.owner)));
+  check('桌面:八枚导航图标 + 收起按钮各有一枚', railIcons.length === 8 && icons.some((i) => i.owner === 'toggle'), JSON.stringify(icons.map((i) => i.owner)));
   const bad = railIcons.filter((i) => i.viewBox !== '0 0 24 24' || i.fill !== 'none' ||
     i.stroke !== i.color || parseFloat(i.strokeWidth) !== 2 || i.linecap !== 'round' || i.linejoin !== 'round');
   check('桌面:全部是 24 网格 / 描边 2 / 圆头圆角 / stroke 跟随当前色', bad.length === 0, JSON.stringify(bad));
@@ -135,28 +140,31 @@ const iconProbe = () => [...document.querySelectorAll('.rail .bi')].map((svg) =>
   await page.close();
 }
 
-/* 手机:底部标签栏竖排(图标在上、文字在下),尺寸 19px */
+/* 手机:底部标签栏竖排(图标在上、文字在下),尺寸 22px
+ * (iOS 26 浮动标签栏的图标框 28pt,SF Symbols 实渲染 25-29;Lucide 24 网格取 22 与之同量级) */
 {
   /* 必须带 ?ui=mobile:只把视口压到 390px 拿到的是桌面前端(见 DESIGN.md 的 Known deviations)。 */
   const { page, errs } = await openPage({ viewport: { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true }, query: 'ui=mobile' });
   const items = await page.evaluate(() => [...document.querySelectorAll('.rail-item')]
     .filter((b) => b.getBoundingClientRect().width > 0)
     .map((b) => b.dataset.page));
-  check('手机:底栏是主页/编辑器/图片/日志/关于五格', JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'logs', 'about']), JSON.stringify(items));
+  check('手机:底栏是主页/编辑器/图片/日志/设置五格(关于已并入设置)',
+    JSON.stringify(items) === JSON.stringify(['home', 'editor', 'image', 'logs', 'settings']), JSON.stringify(items));
 
   const icons = (await page.evaluate(iconProbe)).filter((i) => i.visible);
   const bad = icons.filter((i) => i.viewBox !== '0 0 24 24' || i.fill !== 'none' ||
     i.stroke !== i.color || parseFloat(i.strokeWidth) !== 2 || i.linecap !== 'round' || i.linejoin !== 'round');
   check('手机:底栏图标与桌面同一套(24 网格 / 描边 2 / 圆头圆角)', bad.length === 0, JSON.stringify(bad));
-  check('手机:底栏图标 19×19', icons.length === 5 && icons.every((i) => i.w === 19 && i.h === 19), JSON.stringify(icons.map((i) => [i.owner, i.w, i.h])));
+  check('手机:底栏图标 22×22', icons.length === 5 && icons.every((i) => i.w === 22 && i.h === 22), JSON.stringify(icons.map((i) => [i.owner, i.w, i.h])));
 
   const stack = await page.evaluate(() => [...document.querySelectorAll('.rail-item')].filter((b) => b.getBoundingClientRect().width > 0).map((it) => {
     const svg = it.querySelector('svg').getBoundingClientRect();
     const span = it.querySelector('span').getBoundingClientRect();
     return { page: it.dataset.page, verticalGap: Math.round((span.top - svg.bottom) * 10) / 10, above: span.top >= svg.bottom - 0.5 };
   }));
-  /* 选中格的图标有 translateY(-1px) 的"抬起"反馈,所以竖排间距 3-4px 都算对。 */
-  check('手机:图标在上、文字在下(3-4px)', stack.every((s) => s.above && s.verticalGap >= 2.4 && s.verticalGap <= 4.6), JSON.stringify(stack));
+  /* 静止时图标不缩放(缩放只在换页那 380ms 的弹出动画里),所以竖排间距就是 CSS 的
+   * gap:3px;±0.6 的余量留给字体行盒与亚像素。 */
+  check('手机:图标在上、文字在下(约 3px)', stack.every((s) => s.above && s.verticalGap >= 2.4 && s.verticalGap <= 3.6), JSON.stringify(stack));
   check('手机:底栏图标改动无 JS 报错', errs.length === 0, errs.slice(0, 3).join(' | '));
   await page.screenshot({ path: path.join(OUT, 'mobile-bar.png'), clip: await page.evaluate(() => { const r = document.querySelector('.rail').getBoundingClientRect(); return { x: 0, y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }; }) });
   await page.close();

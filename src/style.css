@@ -691,6 +691,22 @@ input[type='range']::-moz-range-thumb {
 }
 input[type='range']:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--focus); }
 
+/* 触屏:滑杆把触摸整根让出去,交互改由 src/touch-guard.ts 接管。
+ * 为什么必须 pointer-events:none —— Chromium 的 range 是在 touchstart 的**默认动作**里
+ * 把滑块挪到手指下的:stopPropagation 拦不住默认动作,preventDefault 又会掐掉面板滚动。
+ * 让它收不到触摸之后,手指按在滑杆上滑面板就只是滑面板(误触从根上没了),
+ * 调值走脚本映射的横向拖动。touch-action:pan-y 留着是给"命中判定往上找的那几层容器"
+ * 兜底:横向拖动不该被浏览器当成滚页。 */
+@media (pointer: coarse) {
+  input[type='range'] { pointer-events: none; touch-action: pan-y; }
+  /* 拖动中(JS 加的类,见 touch-guard):与桌面 :active 同一套"抓住了"的反馈 */
+  input[type='range'].is-touch-drag::-webkit-slider-thumb {
+    transform: scale(1.22);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--brand) 24%, transparent);
+  }
+  input[type='range'].is-touch-drag::-moz-range-thumb { transform: scale(1.22); }
+}
+
 input[type='checkbox'] { accent-color: var(--brand); width: 15px; height: 15px; cursor: pointer; }
 
 /* ---------- Fluent 按钮的最小宽度 ----------
@@ -722,7 +738,7 @@ fluent-switch {
 fluent-switch::before {
   content: '';
   position: absolute;
-  inset: -7px -2px;
+  top: -7px; right: -2px; bottom: -7px; left: -2px;
   border-radius: var(--r-pill);
 }
 /* 滑块位移与轨道变色都跟着状态过渡:开关"啪"地跳过去会让人怀疑点没点上 */
@@ -1235,18 +1251,18 @@ html[data-theme='light'] .home-logo {
  * 绝对定位:不参与画布盒的尺寸计算,换上前后几何完全一致。 */
 .preview-anim-host {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   pointer-events: none;
 }
 .preview-anim-host.is-staging { visibility: hidden; }
 /* 弹窗叠加层的双缓冲宿主:理由同上,叠加层按自己的数据重建时也整层换上。 */
 .preview-popup-host {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   pointer-events: none;
 }
 .preview-popup-host.is-staging { visibility: hidden; }
-.popup-layer { position: absolute; inset: 0; pointer-events: none; }
+.popup-layer { position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none; }
 .popup-layer[hidden] { display: none; }
 .preview-empty {
   color: var(--text-3);
@@ -1268,7 +1284,7 @@ html[data-theme='light'] .home-logo {
  * 扫描线是绝对定位、pointer-events:none 的独立元素,不参与任何几何计算。 */
 .stage-scan {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 2;
   opacity: 0;
   pointer-events: none;
@@ -1441,7 +1457,7 @@ html[data-theme='light'] .home-logo {
 #btnPlay[aria-pressed='true']::after {
   content: '';
   position: absolute;
-  inset: -1px;
+  top: -1px; right: -1px; bottom: -1px; left: -1px;
   border-radius: inherit;
   border: 1px solid color-mix(in srgb, var(--brand) 58%, transparent);
   pointer-events: none;
@@ -2020,6 +2036,85 @@ html[data-theme='light'] .home-logo {
 .icon-upload > span { display: inline-flex; align-items: center; gap: 6px; }
 .icon-upload:hover { background: var(--surface-hover); border-color: var(--line-accent); color: var(--text); }
 
+/* ---------- 音效卡片(上传 / 试听 / 音量) ----------
+ * 与上面的 .icon-upload 同一套语言:虚线框 = "这里可以放东西进来"(点选或拖放)。
+ * 换上自定义音效后边框转实线并提亮,回答"我现在用的是自己的那段"。
+ * 拖放高亮(live)用交互色的底与描边 —— 这是一次性、由真实拖拽驱动的状态,
+ * 不是装饰色。 */
+.audio-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-md);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+.audio-card.is-user { border-style: solid; border-color: var(--line-accent); }
+.audio-card.is-drop { border-style: solid; border-color: var(--brand); background: var(--brand-subtle); }
+.audio-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.audio-badge {
+  flex: none;
+  padding: 1px 6px;
+  color: var(--text-3);
+  background: var(--surface-3);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.audio-badge.is-user { color: var(--brand); background: var(--brand-subtle); }
+.audio-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.audio-meta { flex: none; color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.audio-actions { display: flex; align-items: center; gap: var(--sp-1); }
+.audio-upload {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--h-ctl);
+  padding: 0 var(--sp-2);
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.audio-upload:hover { background: var(--surface-hover); border-color: var(--line-accent); color: var(--text); }
+.audio-upload:active { transform: scale(0.97); }
+.audio-upload:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
+.audio-act {
+  flex: none;
+  min-height: var(--h-ctl);
+  padding: 0 var(--sp-3);
+  color: var(--text-2);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.audio-act:hover { background: var(--surface-hover); border-color: var(--line-accent); color: var(--text); }
+.audio-act:active { transform: scale(0.97); }
+.audio-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.audio-act:disabled { color: var(--text-disabled); background: var(--surface-3); border-color: var(--line); cursor: not-allowed; }
+.audio-vol { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
+.audio-vol-name { flex: none; min-width: 32px; }
+.audio-vol input[type='range'] { flex: 1; min-width: 0; }
+.audio-note { margin: 0; color: var(--text-3); font-size: 11px; line-height: 1.6; }
+
 #iconList { display: grid; grid-template-columns: repeat(auto-fill, minmax(74px, 1fr)); gap: 6px; }
 .icon-item {
   display: flex;
@@ -2120,10 +2215,12 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 /* ---------- 9.1 数据加载 ---------- */
 #dataLoading {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  /* 兜底:旧内核没有 color-mix,浮层底必须是不透明的,否则文字会压在画面上 */
+  background: var(--bg-deep);
   background: color-mix(in srgb, var(--bg-deep) 72%, transparent);
   backdrop-filter: blur(2px);
 }
@@ -2177,10 +2274,11 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 /* ---------- 9.2 导出进度/结果 ---------- */
 .export-overlay {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  background: var(--bg-deep);
   background: color-mix(in srgb, var(--bg-deep) 76%, transparent);
   backdrop-filter: blur(2px);
 }
@@ -2317,7 +2415,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .export-bar-fill::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--on-brand) 26%, transparent), transparent);
   transform: translateX(-100%);
   animation: df-bar-sheen 1.8s var(--ease) infinite;
@@ -2381,7 +2479,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .export-check::before {
   content: '';
   position: absolute;
-  inset: 4px;
+  top: 4px; right: 4px; bottom: 4px; left: 4px;
   border-radius: 50%;
   background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--ok) 18%, transparent), color-mix(in srgb, var(--ok) 5%, transparent));
   border: 1px solid color-mix(in srgb, var(--ok) 26%, transparent);
@@ -2399,7 +2497,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .export-check::after {
   content: '';
   position: absolute;
-  inset: 8px;
+  top: 8px; right: 8px; bottom: 8px; left: 8px;
   border-radius: 50%;
   border: 1px solid color-mix(in srgb, var(--ok) 40%, transparent);
   opacity: 0;
@@ -2414,7 +2512,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .export-check-ring,
 .export-check-mark {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
@@ -2485,7 +2583,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
  * 两条笔画按先后顺序各画 140ms,视觉上就是"一撇再一捺"的叉。 */
 .export-check-cross {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   width: 100%;
   height: 100%;
   overflow: visible;
@@ -2546,6 +2644,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
   transition: color 140ms var(--ease), border-color 140ms var(--ease), background-color 140ms var(--ease);
 }
 .render-log-copy:hover { color: var(--term-text); border-color: color-mix(in srgb, var(--term-text-2) 50%, transparent); }
+.render-log-copy:active { background: color-mix(in srgb, var(--term-text-2) 14%, transparent); }
 .render-log-copy:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .render-log-copy.is-copied { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 60%, transparent); }
 .render-log-copy.is-failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 60%, transparent); }
@@ -2769,7 +2868,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 /* ---------- 9.3 动画画廊 / 下载列表共用的浮层外壳 ---------- */
 .anim-picker, .dw-picker {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2778,7 +2877,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .anim-picker[hidden], .dw-picker[hidden] { display: none; }
 .ap-backdrop, .dw-backdrop {
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: color-mix(in srgb, var(--bg-deep) 74%, transparent);
   backdrop-filter: blur(2px);
   /* 背景与面板一起进场/退场:面板在做 240ms 的浮层入场时,背景不能在第一帧就全量压上来,
@@ -2985,7 +3084,7 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .ap-card-cover::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   background: linear-gradient(to top, rgba(0, 0, 0, 0.42), transparent 58%);
 }
 .ap-card-num {
@@ -3203,14 +3302,14 @@ html:not([data-page='editor']) .statusbar:not(.error) .statusbar-text { opacity:
 .dw-hint { color: var(--text-3); font-size: 11px; }
 
 /* ============================================================================
- * 9.5 应用外壳:导航轨 + 页面(主页 / 编辑器 / 关于)
+ * 9.5 应用外壳:导航轨 + 页面(主页 / 编辑器 / 设置)
  * ---------------------------------------------------------------------------
  * 结构(index.html):
  *   .app-body
  *     nav.rail      左侧导航轨(手机端变底部标签栏,见 mobile.css 第 11 节)
  *     main.layout   编辑器(#viewEditor):预览 + 检查器,**切页时不销毁**
  *     #viewHome     主页:只回答"现在要干什么",不放动画列表
- *     #viewAbout    关于:版本 / 检查更新 / 保存目录 / 制作声明 / 许可
+ *     #viewSettings 设置(功能模块按需创建):导出 / 外观 / 关于与更新 / 诊断
  *
  * 为什么编辑器那一块不销毁:预览画布的适配、时间轴、导出参数都挂在它的几何上,
  * 切页时如果把它设成 display:none,舞台会瞬间 0×0、适配算法重算,回来时画面跳一下。
@@ -3401,7 +3500,6 @@ html:not([data-ui='mobile']) .page.is-entering { animation: df-page-in 180ms var
 html:not([data-ui='mobile']) .page.is-entering .page-head,
 html:not([data-ui='mobile']) .page.is-entering .home-card > *,
 html:not([data-ui='mobile']) .page.is-entering .home-side,
-html:not([data-ui='mobile']) .page.is-entering .about-card,
 html:not([data-ui='mobile']) .page.is-entering .logs-head,
 html:not([data-ui='mobile']) .page.is-entering .logs-bar { animation: df-page-item-in 220ms var(--ease-out) both; }
 html:not([data-ui='mobile']) .page.is-entering .home-card > :nth-child(2) { animation-delay: 30ms; }
@@ -3409,8 +3507,6 @@ html:not([data-ui='mobile']) .page.is-entering .home-card > :nth-child(3) { anim
 html:not([data-ui='mobile']) .page.is-entering .home-card > :nth-child(4) { animation-delay: 80ms; }
 html:not([data-ui='mobile']) .page.is-entering .home-card > :nth-child(5) { animation-delay: 105ms; }
 html:not([data-ui='mobile']) .page.is-entering .home-side { animation-delay: 95ms; }
-html:not([data-ui='mobile']) .page.is-entering .about-card:nth-child(2) { animation-delay: 35ms; }
-html:not([data-ui='mobile']) .page.is-entering .about-card:nth-child(3) { animation-delay: 70ms; }
 html:not([data-ui='mobile']) .page.is-entering .logs-head { animation-delay: 20ms; }
 html:not([data-ui='mobile']) .page.is-entering .logs-bar { animation-delay: 55ms; }
 @keyframes df-page-in {
@@ -3672,88 +3768,11 @@ html:not([data-ui='mobile']) .page.is-entering .logs-bar { animation-delay: 55ms
 }
 .page-sub { margin: 4px 0 0; color: var(--text-3); font-size: 11.5px; }
 
-/* ---------- 关于 ---------- */
-.about-card {
-  margin-bottom: var(--sp-3);
-  padding: 4px var(--sp-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--r-lg);
-}
-.about-row {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  min-height: 48px;
-  border-bottom: 1px solid var(--line);
-}
-.about-card > .about-row:last-child { border-bottom: none; }
-.about-label { flex: none; width: 56px; color: var(--text-3); font-size: 12px; }
-.about-value { display: flex; align-items: baseline; gap: 8px; font-size: 13px; }
-.about-value b { font-variant-numeric: tabular-nums; }
-.about-channel { color: var(--text-3); font-size: 11px; }
-.about-actions { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; flex: 1; }
-.about-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  height: var(--h-ctl);
-  padding: 0 12px;
-  color: var(--text-2);
-  background: var(--surface-2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-md);
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-.about-btn:hover { background: var(--surface-hover); border-color: var(--line-accent); color: var(--text); }
-.about-btn:active { background: var(--surface-3); transform: scale(0.985); }
-.about-btn[disabled] { cursor: progress; color: var(--text-3); }
-.about-btn .bi { width: 14px; height: 14px; flex: none; color: var(--text-3); }
-.about-btn.is-busy .bi { animation: about-spin 900ms linear infinite; }
-/* 复制成功时按钮短暂变绿:文案也写「已复制」,颜色只是让人不读字也知道点到了 */
-.about-btn.is-copied { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line-strong)); }
+/* ---------- 关于页样式已随页面删除 ----------
+ * 版本 / 检查更新 / 保存目录 / 设备信息 / 许可全部并入了设置页的「关于与更新」卡片
+ * (样式在 src/settings-page.css,与 settings-card / settings-row 同一套排版)。
+ * 这里只留一个仍被引用的动画:一键重置按钮的忙碌图标(.btn-reset-all.is-busy .bi)。 */
 @keyframes about-spin { to { transform: rotate(360deg); } }
-.about-path {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-.about-craft-card { padding: var(--sp-4); }
-.about-craft { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; color: var(--text-2); font-size: 12.5px; }
-.about-craft .bi { width: 13px; height: 13px; flex: none; color: var(--text-3); }
-.about-craft b { color: var(--text); font-weight: 600; }
-.about-meta { margin: 0 0 4px; color: var(--text-3); font-size: 11.5px; }
-/* 手机端设备快照(src/start-screen.ts 写入):一段"要被复制走"的文本 —— 等宽字体让数字对齐,
-   pre-wrap 保住分组换行,anywhere 让长 UA 在窄屏上折行而不是把卡片撑破。 */
-.about-device {
-  margin: 2px 0 6px;
-  padding-top: 8px;
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-.about-device[hidden] { display: none; }
-/* 复制结果行:role=status 的可见形态。空着时不留高度,但**不 display:none** ——
-   隐藏起来的 live region 读屏不会播报。 */
-.about-device-status { margin: 0 0 6px; font-size: 11.5px; color: var(--text-2); }
-.about-device-status:empty { margin: 0; }
-.about-device-status[data-state='ok'] { color: var(--ok); }
-.about-device-status[data-state='error'] { color: var(--danger); }
-/* 设备行紧挨着快照正文:48px 的最小行高留给上面那些"标签 + 控件"的行就够了 */
-.about-device-row { min-height: 44px; }
-.about-link { color: var(--text-2); text-decoration: none; border-bottom: 1px solid var(--line-accent); }
-.about-link:hover { color: var(--text); }
 
 /* ---------- 更新状态行 ---------- */
 .update-status {
@@ -3871,7 +3890,7 @@ html[data-ui='mobile'] .rail-item.has-update::after { top: 8px; right: 26%; }
  * 手机是另一套版式(占满整屏的面板,见 mobile.css 第 12 节):同一份 DOM,由 <html data-ui> 分流。 */
 .upd-overlay {
   position: fixed;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   z-index: 8800;
   display: flex;
   align-items: center;
@@ -4329,7 +4348,7 @@ html:not([data-page='editor']) .dw-open { display: none; }
 .log-row.is-new::after {
   content: '';
   position: absolute;
-  inset: 0;
+  top: 0; right: 0; bottom: 0; left: 0;
   border-radius: inherit;
   background: color-mix(in srgb, var(--brand) 9%, transparent);
   pointer-events: none;
@@ -4815,7 +4834,7 @@ html[data-ui='mobile'] .rail-item.has-error::after { top: 8px; right: 26%; }
   /* 小屏浮层铺满:窄屏上留边距只会白占宽度(画布已经被压扁过一次)。
    * 宽度用 100vw 而不是 96vw —— 校验脚本按"面板宽 === 视口宽"断言小屏浮层不溢出。
    * 高度用 dvh 而不是 vh:移动端浏览器地址栏收放时 vh 会跳。 */
-  .ap-panel, .dw-panel { width: 100vw; height: 100dvh; max-width: none; border-radius: 0; }
+  .ap-panel, .dw-panel { width: 100vw; height: 100vh; height: 100dvh; max-width: none; border-radius: 0; }
   .anim-picker, .dw-picker { padding: 0; }
   /* 状态栏在单栏布局里贴住视口底:它承载"最近一次操作的结果/错误",
    * 在手机上侧栏可滚动的情况下,它必须始终看得见。 */
@@ -4956,6 +4975,7 @@ html.is-theme-fading *::after {
   .dw-acts button:active, .dw-bar button:active,
   .export-actions :is(button, fluent-button):active, .export-actions .primary:active,
   .transport .icon-btn:active, #btnExport:active,
+  .audio-upload:active, .audio-act:active,
   .tb-home:active, .ss-primary:active, .ss-btn:active, .ss-card:active, .ss-status-link:active,
   .df-select-btn:active, .logs-btn:active { transform: none; }
   /* 滑杆与开关的位移 / 缩放反馈同样取消:位置与颜色已经表达了状态 */

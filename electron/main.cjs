@@ -954,9 +954,10 @@ ipcMain.handle('dfae:check-update', async () => {
 /* ---------------------------------------------------------------------------
  * 5c. 应用内更新:下载安装包 → 校验 → 启动安装器 → 退出自己
  *
- * 为什么能在应用内装:NSIS 安装包(oneClick,装到 %LOCALAPPDATA%)会**替换**掉正在运行的程序,
- * 所以必须先退出自己再启动安装器 —— 运行中的 exe 在 Windows 上不允许被覆盖。
- * 安装器是 detached 启动的:主进程退出后它还活着,装完由 runAfterFinish 自动拉起新版。
+ * 为什么能在应用内装:NSIS 安装包(向导式,默认装到 %LOCALAPPDATA%,可在安装器里改路径)会**替换**掉
+ * 正在运行的程序,所以必须先退出自己再启动安装器 —— 运行中的 exe 在 Windows 上不允许被覆盖。
+ * 安装器是 detached 启动的:主进程退出后它还活着;参数 /S 静默安装(不弹向导)、--updated 用覆盖安装模式
+ * (跳过目录页、保留快捷方式状态)、--force-run 装完把新版拉起来(见 build/installer.nsh)。
  *
  * 三条硬约束(改动这里之前先读):
  *   1) 只允许从发行版站点下载 —— URL 走白名单,不然这个接口等于"任意地址下载并执行";
@@ -1143,10 +1144,13 @@ ipcMain.handle('dfae:update-install', async (_e, arg) => {
     return { ok: false, error: '安装包读取失败: ' + (e && e.message) };
   }
 
-  /* detached + unref:主进程退出后安装器继续跑;oneClick 安装器装完会自动拉起新版
-   * (package.json 的 nsis.runAfterFinish 已经是 true)。 */
+  /* detached + unref:主进程退出后安装器继续跑。
+   * /S 静默 + --updated 覆盖安装 + --force-run 装完自动拉起新版 —— 三个参数缺一不可:
+   *   少了 /S 会弹出安装向导(应用已经退出了,用户面对的是一堆没人点的页面);
+   *   少了 --updated 会走"全新安装"分支,旧快捷方式被删掉后不再重建;
+   *   少了 --force-run 静默安装完成后新版不会自己起来(向导式的"完成页自动运行"在静默下不生效)。 */
   mlog('info', '开始安装更新', resolved + '\n启动安装器后本进程退出');
-  const child = spawn(resolved, [], { detached: true, stdio: 'ignore' });
+  const child = spawn(resolved, ['/S', '--updated', '--force-run'], { detached: true, stdio: 'ignore' });
   child.unref();
   setTimeout(() => { try { app.quit(); } catch { /* ignore */ } }, 400);
   return { ok: true };
@@ -1397,11 +1401,13 @@ ipcMain.handle('dfae:audio-build-index', async () => {
 });
 
 /* ---------------------------------------------------------------------------
- * 6d. UI 图标提取(渲染进程的 window.dfaeIcons)
+ * 6d. 图片/图标提取(渲染进程的 window.dfaeIcons)
  *
- * 能力全部在 electron/icons/ 里:sprite 解析、图集定位、BC7 局部解码、PNG 编码。
+ * 能力全部在 electron/icons/ 里:sprite 解析、图集定位、BC7 局部解码、PNG 编码,
+ * 以及独立 Texture2D 的元数据解析与整张 mip 解码(见 texture.cjs)。
  * 这里与音频段一样只做三件事:接 IPC、转发索引进度、未就绪时统一 ok:false。
- * 红线相同:渲染进程只传图标 id / 查询条件 / 染色键,不能传路径读任意文件。
+ * 红线相同:渲染进程只传条目 id / 查询条件 / 染色键,不能传路径读任意文件。
+ * 检索与预览的入参多了一个 kind(可选),导出统一走 dfae:icons-export-items。
  * ------------------------------------------------------------------------- */
 
 const iconsSvc = () => iconsService;
@@ -1417,9 +1423,11 @@ ipcMain.handle('dfae:icons-categories', () => (iconsSvc() ? iconsSvc().getCatego
 ipcMain.handle('dfae:icons-preview', (_e, opts) => {
   if (!iconsSvc()) return iconsNotReady;
   const o = opts || {};
-  return iconsSvc().preview(String(o.id || ''), String(o.tint || 'none'));
+  return iconsSvc().preview(String(o.id || ''), String(o.tint || 'none'), Number(o.maxEdge) || 0);
 });
 ipcMain.handle('dfae:icons-export', (_e, opts) => (iconsSvc() ? iconsSvc().exportIcons(opts || {}) : iconsNotReady));
+/* 统一导出(图标 + 图片混合):opts = { ids, tint?, kind? };图标染色、图片不染色。 */
+ipcMain.handle('dfae:icons-export-items', (_e, opts) => (iconsSvc() ? iconsSvc().exportItems(opts || {}) : iconsNotReady));
 ipcMain.handle('dfae:icons-export-dir', () => (iconsSvc() ? iconsSvc().getExportDir() : { dir: '' }));
 ipcMain.handle('dfae:icons-pick-export-dir', () => (iconsSvc() ? iconsSvc().pickExportDir() : iconsNotReady));
 

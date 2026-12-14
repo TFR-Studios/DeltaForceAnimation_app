@@ -7,8 +7,8 @@
  *      主题色块 / 显示图标 全部回到出厂,并且**说明行与状态栏**都说"已恢复…";
  *   2) 发现新版本时的全屏提示(#updateOverlay):桌面是居中卡片、手机是占满整屏的面板,
  *      动作尺寸/位置按两端各自的规格量;焦点不出浮层、Esc 关、跳过写入 localStorage 且下次不再弹;
- *   3) 手机上"关于页被认成桌面端"的回归:带 dfaeDesktop 桥接 + 原生移动信号时,
- *      渠道必须写「手机版」,「保存目录」必须不出现。
+ *   3) 手机上"设置页的关于卡片被认成桌面端"的回归(关于已并入设置):原生移动信号下,
+ *      渠道必须写「手机版」,「保存目录」必须不出现,设备信息行必须出现。
  *
  * 更新检查的那次外网请求在脚本里被拦截并替换成一个必然更高的版本(9.9.9),
  * 所以既不需要联网,也不会因为真的发布了新版本而改变结果。 */
@@ -308,7 +308,6 @@ const probeReset = () => {
       note: document.getElementById('updNote').textContent,
       vw: innerWidth, vh: innerHeight,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      inlineState: document.getElementById('updateStatus').dataset.state,
     };
   });
   check('桌面:浮层铺满视口、居中卡片', geo.position === 'fixed' && geo.overlay && geo.overlay.w === geo.vw && geo.overlay.h === geo.vh && geo.centered && geo.card.w === 460, { overlay: geo.overlay, card: geo.card, centered: geo.centered });
@@ -317,7 +316,6 @@ const probeReset = () => {
   check('桌面:主/次按钮 36px(--h-cta),跳过 26px(--h-sm)', geo.primary && geo.primary.h === 36 && geo.later && geo.later.h === 36 && geo.skip && geo.skip.h === 26, { p: geo.primary, l: geo.later, s: geo.skip });
   check('桌面:主操作在右、稍后在左(对话框惯例)', geo.primary.x > geo.later.x, { p: geo.primary.x, l: geo.later.x });
   check('桌面:网页版没有安装包 → 主操作是「前往下载页」', geo.primaryText === '前往下载页', geo.primaryText);
-  check('桌面:关于页那条行内状态仍然是 available(两处共用一次检查)', geo.inlineState === 'available', geo.inlineState);
   check('桌面:浮层不引起横向滚动', geo.overflowX <= 0, geo.overflowX);
   /* 对比度:量的是这一刻真实渲染出来的颜色(主题令牌 → 计算值),不是 CSS 里写的值 */
   const texts = await page.evaluate(() => {
@@ -362,20 +360,33 @@ const probeReset = () => {
   }));
   check('桌面:Esc = 稍后再说(浮层关闭、焦点交还)', closed.hidden === true, closed);
 
-  /* 手动再检查一次:允许再弹(显式动作) */
-  await page.evaluate(() => document.querySelector('.rail-item[data-page="about"]').click());
-  await sleep(400);
-  await page.click('#btnCheckUpdate');
+  /* 设置页的「关于与更新」卡片 = 手动检查的唯一入口:同一份被拦截的发行版(9.9.9)
+   * 必须在那里画出 available + 前往下载,同时仍然允许把全屏提示再弹一次。 */
+  await page.evaluate(() => document.querySelector('.rail-item[data-page="settings"]').click());
+  await page.waitForFunction(() => !!document.querySelector('#viewSettings [data-role="checkUpdate"]'), { timeout: 30000, polling: 100 }).catch(() => {});
+  await page.click('#viewSettings [data-role="checkUpdate"]');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#viewSettings [data-role="updateStatus"]');
+    return !!el && el.dataset.state === 'available';
+  }, { timeout: 20000, polling: 100 }).catch(() => {});
+  const cardState = await page.evaluate(() => {
+    const el = document.querySelector('#viewSettings [data-role="updateStatus"]');
+    const a = el ? el.querySelector('a') : null;
+    return { state: el ? el.dataset.state : '', text: el ? el.textContent : '', href: a ? a.href : '' };
+  });
+  /* 网页版没有平台安装包,pickAsset 返回 null → 链接落到发行版页面;桌面客户端
+   * 有 Setup.exe 时才是安装包直链。两种都算"前往下载"成立。 */
+  check('桌面:设置页的关于卡片画出「发现新版本 + 前往下载」',
+    cardState.state === 'available' && /9\.9\.9/.test(cardState.text) &&
+    /(setup\.exe|releases\/tag\/v9\.9\.9)/.test(cardState.href), cardState);
   const reShown = await page.waitForFunction(() => !document.getElementById('updateOverlay').hidden, { timeout: 20000, polling: 100 }).then(() => true).catch(() => false);
   check('桌面:手动点「检查更新」允许再弹一次', reShown, reShown);
   await page.click('#updLater');
   await sleep(300);
   check('桌面:「稍后再说」关闭浮层', await page.evaluate(() => document.getElementById('updateOverlay').hidden));
 
-  /* 跳过这个版本:写入 localStorage,同版本不再弹 */
-  await page.evaluate(() => document.querySelector('.rail-item[data-page="about"]').click());
-  await sleep(300);
-  await page.click('#btnCheckUpdate');
+  /* 跳过这个版本:写入 localStorage,同版本不再弹(仍停在设置页,直接再点一次检查) */
+  await page.click('#viewSettings [data-role="checkUpdate"]');
   await page.waitForFunction(() => !document.getElementById('updateOverlay').hidden, { timeout: 20000, polling: 100 }).catch(() => {});
   await page.click('#updSkip');
   await sleep(300);
@@ -461,28 +472,38 @@ const probeReset = () => {
   await page.close();
 }
 
-/* ==================== 四、手机:关于页不再把自己认成桌面端 ==================== */
+/* ==================== 四、手机:设置页的关于卡片不再把自己认成桌面端 ==================== */
 {
   const { page, errs } = await open({
     viewport: { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
-    query: '?view=about&ui=mobile',
+    query: '?view=settings&ui=mobile',
     init: () => { window.__DFAE_MOBILE__ = true; },
   });
-  await sleep(1400);
-  const about = await page.evaluate(() => ({
-    channel: document.getElementById('aboutChannel').textContent,
-    home: document.getElementById('homeChannel').textContent,
-    dirHidden: document.getElementById('aboutDirRow').hidden,
-    deviceHidden: document.getElementById('aboutDevice').hidden,
-    hasCheck: !!document.getElementById('btnCheckUpdate'),
-    version: document.getElementById('aboutVersion').textContent,
-  }));
-  check('手机:关于页渠道写「手机版」而不是「桌面版」', about.channel === '手机版', about.channel);
+  /* 设置页是懒加载:等关于卡片真正挂上来再读 */
+  await page.waitForFunction(() => !!document.querySelector('#viewSettings [data-role="channelValue"]'), { timeout: 30000, polling: 100 }).catch(() => {});
+  await sleep(900);
+  const about = await page.evaluate(() => {
+    const q = (sel) => document.querySelector('#viewSettings [data-role="' + sel + '"]');
+    return {
+      channel: (q('channelValue') || {}).textContent || '',
+      home: (document.getElementById('homeChannel') || {}).textContent || '',
+      dirHidden: q('dirRow') ? q('dirRow').hidden : null,
+      deviceHidden: q('deviceRow') ? q('deviceRow').hidden : null,
+      deviceText: (q('deviceInfo') || {}).textContent || '',
+      hasCheck: !!q('checkUpdate'),
+      version: (q('versionValue') || {}).textContent || '',
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  check('手机:设置页的关于卡片渠道写「手机版」而不是「桌面版」', about.channel === '手机版', about.channel);
   check('手机:主页版本行也写「手机版」', /^手机版/.test(about.home), about.home);
-  check('手机:关于页不出现「保存目录」(桌面端能力)', about.dirHidden === true, about.dirHidden);
+  check('手机:关于卡片不出现「保存目录」(桌面端能力)、设备信息行显示',
+    about.dirHidden === true && about.deviceHidden === false, { dir: about.dirHidden, dev: about.deviceHidden });
   check('手机:版本号与检查更新仍在', /^v\d/.test(about.version) && about.hasCheck, { v: about.version, c: about.hasCheck });
-  check('手机关于页无 JS 报错', errs.length === 0, errs.slice(0, 3));
-  await page.screenshot({ path: path.join(OUT, 'mobile-about-channel.png') });
+  check('手机:设备信息仍有现场读数(视口/底栏)', /视口 \d+×\d+/.test(about.deviceText), about.deviceText.slice(0, 80));
+  check('手机:设置页不横向溢出', about.overflowX <= 0, about.overflowX);
+  check('手机:设置页关于卡片无 JS 报错', errs.length === 0, errs.slice(0, 3));
+  await page.screenshot({ path: path.join(OUT, 'mobile-settings-channel.png') });
   await page.close();
 }
 
@@ -541,7 +562,7 @@ const probeReset = () => {
     note: document.getElementById('updNote').textContent,
     disabled: document.getElementById('updPrimary').disabled,
   }));
-  check('安装版:下载中浮层里出现进度条(不是只在关于页)', during.progressHidden === false && /scaleX\(0\.[0-9]+\)/.test(during.fill), during);
+  check('安装版:下载中浮层里出现进度条', during.progressHidden === false && /scaleX\(0\.[0-9]+\)/.test(during.fill), during);
   check('安装版:下载中主按钮置灰、说明改成"正在下载"', during.disabled === true && /正在下载/.test(during.note), during);
   await page.waitForFunction(() => /就绪|安装程序/.test(document.getElementById('updNote').textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
   await sleep(500);
@@ -549,7 +570,6 @@ const probeReset = () => {
     note: document.getElementById('updNote').textContent,
     fill: document.getElementById('updFill').style.transform,
     disabled: document.getElementById('updPrimary').disabled,
-    inline: document.getElementById('updateStatus').dataset.state,
   }));
   check('安装版:下载完成 → 提示"安装包已就绪 / 正在启动安装程序"', /就绪|安装程序/.test(after.note), after.note);
   check('安装版:进度到 100%(scaleX(1))、按钮恢复可用', after.fill === 'scaleX(1)' && after.disabled === false, after);

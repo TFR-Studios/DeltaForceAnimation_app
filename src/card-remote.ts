@@ -101,12 +101,22 @@ async function intoCache(sha: string, path: string, res: Response): Promise<void
  * @param thumbUrl 打包缩略图地址(兜底)
  */
 export function loadCardOriginal(entryId: string, thumbUrl: string): Promise<LoadedCard> {
-  const hit = memory.get(entryId);
+  return loadRemoteImage(entryId, repoPathOf(entryId), thumbUrl);
+}
+
+/**
+ * 通用版:干员名片的徽章 / 称号底图 / 称号图标走同一条链路(内存 → Cache Storage →
+ * GitCode raw → 本地缩略图),只是仓库路径由清单直接给出。
+ * @param key 内存与去重用的键(用素材 id 即可)
+ * @param path 仓库内路径(HeroBadge/BadgeSprites/xxx.png)
+ * @param thumbUrl 打包缩略图地址(兜底)
+ */
+export function loadRemoteImage(key: string, path: string, thumbUrl: string): Promise<LoadedCard> {
+  const hit = memory.get(key);
   if (hit) return Promise.resolve(hit);
-  const running = inflight.get(entryId);
+  const running = inflight.get(key);
   if (running) return running;
   const task = (async (): Promise<LoadedCard> => {
-    const path = repoPathOf(entryId);
     if (path) {
       const sha = await branchHead();
       if (sha) {
@@ -114,7 +124,7 @@ export function loadCardOriginal(entryId: string, thumbUrl: string): Promise<Loa
         if (cached) {
           const img = await decode(cached);
           const done = { img, source: 'cache' as const, width: img.naturalWidth, height: img.naturalHeight };
-          memory.set(entryId, done);
+          memory.set(key, done);
           return done;
         }
         try {
@@ -128,18 +138,18 @@ export function loadCardOriginal(entryId: string, thumbUrl: string): Promise<Loa
           const img = await decode(blob);
           await intoCache(sha, path, res);
           const done = { img, source: 'remote' as const, width: img.naturalWidth, height: img.naturalHeight };
-          memory.set(entryId, done);
+          memory.set(key, done);
           return done;
         } catch { /* 网络失败 → 兜底 */ }
       }
     }
     const img = await decode(await (await fetch(thumbUrl)).blob());
     const done = { img, source: 'thumb' as const, width: img.naturalWidth, height: img.naturalHeight };
-    memory.set(entryId, done);
+    memory.set(key, done);
     return done;
   })();
-  inflight.set(entryId, task);
-  return task.finally(() => inflight.delete(entryId));
+  inflight.set(key, task);
+  return task.finally(() => inflight.delete(key));
 }
 
 export function cachedCard(entryId: string): LoadedCard | undefined {

@@ -1,7 +1,9 @@
 /* ============================================================================
  * 外壳自带的核心导航项(src/features/core-nav.ts)
  *
- * 只放"应用骨架"本身:主页 / 动画编辑器 / 日志 / 下载列表 / 关于。
+ * 只放"应用骨架"本身:主页 / 动画编辑器 / 日志 / 下载列表。
+ * 「关于」不再是一页:版本 / 检查更新 / 设备信息 / 许可都并入了设置页的「关于与更新」卡片
+ * (设置是功能模块,见 src/features/settings/feature.ts),所以这张表里没有 about 这一格。
  * 它们是外壳的一部分(index.html 里已经有页面容器),不参与功能模块的懒加载。
  * 其它入口 —— 图片编辑器、设置、以及本机专属的音频 / 图标提取 —— 全部来自
  * src/features/<id>/feature.ts,由注册表扫描得到。
@@ -39,10 +41,6 @@ export const CORE_NAV: CoreNavItem[] = [
   {
     id: 'downloads', title: '下载列表', group: 'system', order: 215, action: 'downloads',
     icon: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
-  },
-  {
-    id: 'about', title: '关于', group: 'system', order: 220,
-    icon: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
   },
 ];
 

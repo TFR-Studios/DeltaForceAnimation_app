@@ -9,7 +9,8 @@
  *      选中框随缩放/平移一起走;
  *   5) 改内容 / 颜色 / 透明度后画面真的重绘(旧颜色像素清掉),撤销能回到原值;
  *   6) 导出 PNG(走假的主进程桥,拿到字节数);
- *   7) 900px 单列;手机端底栏入口 + 控制条 / 分区 chips。
+ *   7) 900px 单列;手机端底栏入口 + 控制条 / 分区 chips;
+ *   8) 自定义背景 / 自定义名片的上传、换图、移除与撤销。
  * 退出码 0 = 全绿。
  */
 import fs from 'node:fs';
@@ -38,7 +39,14 @@ async function openImagePage(viewport, query = '') {
   const page = await browser.newPage();
   const errs = [];
   page.on('pageerror', (e) => errs.push('pageerror: ' + e.message.slice(0, 240)));
-  page.on('console', (m) => { if (m.type() === 'error') errs.push('console: ' + m.text().slice(0, 240)); });
+  /* GitCode 取图的网络噪声(断网 / 429 / CORS)不算缺陷:名片与徽章都有本地缩略图兜底。
+   * 只吞掉"资源加载失败且来源是 gitcode"的那一条,其它 console error 照报。 */
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const where = (m.location() && m.location().url) || '';
+    if (/gitcode/i.test(where)) return;
+    errs.push('console: ' + m.text().slice(0, 240));
+  });
   await page.setViewport(viewport);
   const url = BASE + (BASE.includes('?') ? '&' : '?') + 'view=image' + query;
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -91,7 +99,12 @@ const parseNormal = (meta) => {
       layers: document.querySelectorAll('.imged-layer').length,
       selected: document.querySelector('.imged-layer.is-selected .imged-layer-name')?.textContent || '',
       status: document.querySelector('.imged-status')?.textContent || '',
-      hasFileInput: !!mount.querySelector('input[type="file"]'),
+      /* 只允许"自定义背景"用的那个隐藏图片输入:它藏在背景区里、display:none、
+       * 不接受 .psd —— 「不提供打开其它 PSD」这条需求边界还得守着 */
+      hasOpenFileEntry: [...mount.querySelectorAll('input[type="file"]')].some((el) => {
+        const cs = getComputedStyle(el);
+        return cs.display !== 'none' && cs.visibility !== 'hidden' && !el.closest('.imged-bg');
+      }),
       btnTexts: [...mount.querySelectorAll('.imged-bar .imged-btn')].filter((b) => !b.hidden).map((b) => b.textContent.trim()),
       hasPsdExport: [...mount.querySelectorAll('.imged-btn')].some((b) => /PSD/.test(b.textContent) && /导出/.test(b.textContent)),
     };
@@ -102,7 +115,7 @@ const parseNormal = (meta) => {
   check('桌面:顶栏只有重载 PSD / 撤销 / 导出,没有打开文件与导出 PSD',
     loaded.btnTexts.length === 3 && loaded.btnTexts.includes('重载 PSD')
       && loaded.btnTexts.includes('撤销修改') && loaded.btnTexts.includes('导出 PNG')
-      && !loaded.hasFileInput && !loaded.hasPsdExport, JSON.stringify(loaded));
+      && !loaded.hasOpenFileEntry && !loaded.hasPsdExport, JSON.stringify(loaded));
 
   /* ---- 背景选择(DFAsset/settlement) ---- */
   const bgInitial = await page.evaluate(() => {
@@ -111,16 +124,20 @@ const parseNormal = (meta) => {
     const c = document.querySelector('.imged-canvas');
     const d = c.getContext('2d').getImageData(1500, 100, 300, 200).data;
     let fp = 0; for (let i = 0; i < d.length; i += 40) fp = (fp + d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7) % 1000000007;
+    const builtIn = items.filter((b) => b.dataset.bg !== undefined);
     return {
       count: items.length,
+      builtIn: builtIn.length,
+      hasCustom: !!grid.querySelector('[data-bg-custom]'),
       selected: items.findIndex((b) => b.classList.contains('is-selected')),
       tag: items[0]?.querySelector('.imged-bg-tag')?.textContent || '',
-      loaded: items.every((b) => { const img = b.querySelector('img'); return img && img.complete && img.naturalWidth > 0; }),
+      loaded: builtIn.every((b) => { const img = b.querySelector('img'); return img && img.complete && img.naturalWidth > 0; }),
       fingerprint: fp,
     };
   });
-  check('背景:4 张缩略图、默认选中、图片都已加载',
-    bgInitial.count === 4 && bgInitial.selected === 0 && bgInitial.tag === '默认' && bgInitial.loaded, JSON.stringify(bgInitial));
+  check('背景:4 张内置缩略图 + 1 格「自定义」、默认选中、图片都已加载',
+    bgInitial.count === 5 && bgInitial.builtIn === 4 && bgInitial.hasCustom
+      && bgInitial.selected === 0 && bgInitial.tag === '默认' && bgInitial.loaded, JSON.stringify(bgInitial));
 
   const bgSwitched = await page.evaluate(async () => {
     document.querySelectorAll('.imged-bg-item')[1].click();
@@ -147,6 +164,129 @@ const parseNormal = (meta) => {
   });
   check('背景:撤销修改回到默认背景', bgReset.selected === 0 && bgReset.resetOff, JSON.stringify(bgReset));
 
+  /* ---- 自定义背景:上传 / 换一张 / 移除 ---- */
+  /* 先走真实文件选择器(elementHandle.uploadFile),证明 <input type=file> 的接线可用:
+   * 桌面是原生对话框、安卓是系统相册,两条路都靠这一个 input。 */
+  const fileInput = await page.$('.imged-bg-file');
+  const wallpaper = path.resolve('pictures/settlement/backgrounds/Settlement_Sp_40.png');
+  const bgFingerprint = () => page.evaluate(() => {
+    const c = document.querySelector('.imged-canvas');
+    const d = c.getContext('2d').getImageData(1500, 100, 300, 200).data;
+    let fp = 0; for (let i = 0; i < d.length; i += 40) fp = (fp + d[i] * 3 + d[i + 1] * 5 + d[i + 2] * 7) % 1000000007;
+    return fp;
+  });
+  const beforeUpload = await bgFingerprint();
+  await fileInput.uploadFile(wallpaper);
+  await page.waitForFunction(() => {
+    const tile = document.querySelector('.imged-bg-custom');
+    return !!tile && tile.classList.contains('is-selected') && tile.classList.contains('has-image');
+  }, { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(400);
+  const afterUpload = await page.evaluate(() => ({
+    selectedBg: [...document.querySelectorAll('[data-bg]')].findIndex((b) => b.classList.contains('is-selected')),
+    customSelected: document.querySelector('.imged-bg-custom')?.classList.contains('is-selected'),
+    customHasImage: document.querySelector('.imged-bg-custom')?.classList.contains('has-image'),
+    actsHidden: document.querySelector('.imged-bg-custom-acts')?.hidden,
+    thumbPainted: (() => {
+      const t = document.querySelector('.imged-bg-custom-thumb');
+      if (!t || t.hidden) return false;
+      const d = t.getContext('2d').getImageData(Math.floor(t.width / 2), Math.floor(t.height / 2), 1, 1).data;
+      return d[3] > 0;
+    })(),
+    status: document.querySelector('.imged-status')?.textContent || '',
+    w: document.querySelector('.imged-canvas')?.width,
+    h: document.querySelector('.imged-canvas')?.height,
+  }));
+  check('自定义背景:选文件后上传生效(自定义格选中、缩略图有像素、尺寸不变)',
+    afterUpload.selectedBg === -1 && afterUpload.customSelected && afterUpload.customHasImage
+      && afterUpload.actsHidden === false && afterUpload.thumbPainted
+      && afterUpload.w === 1920 && afterUpload.h === 1066 && /自定义/.test(afterUpload.status),
+    JSON.stringify(afterUpload));
+  check('自定义背景:画面换成了上传的那张', (await bgFingerprint()) !== beforeUpload, 'fingerprint changed');
+  /* 这张是游戏结算壁纸(手机屏幕是透明挖孔):屏幕内容必须装回去,不能留透明孔 */
+  const uploadHoles = await page.evaluate(() => {
+    const c = document.querySelector('.imged-canvas');
+    const d = c.getContext('2d').getImageData(980, 200, 500, 640).data;
+    let holes = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 8) holes++;
+    return holes;
+  });
+  check('自定义背景:带挖孔的图照样把屏幕内容装回去(屏幕区无透明孔)', uploadHoles === 0, uploadHoles);
+
+  /* 再走"纯色照片"一路:整张不透明 → 画面铺满这张图,且不残留黑屏方块 */
+  const synthetic = await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 640; c.height = 400;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ff00ff'; g.fillRect(0, 0, 640, 400);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], 'magenta.png', { type: 'image/png' }));
+    const input = document.querySelector('.imged-bg-file');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  });
+  await sleep(900);
+  const magenta = await page.evaluate(() => {
+    const c = document.querySelector('.imged-canvas');
+    const ctx = c.getContext('2d');
+    const d = ctx.getImageData(0, 0, c.width, c.height).data;
+    let hit = 0; let total = 0;
+    for (let i = 0; i < d.length; i += 4 * 97) {
+      total++;
+      if (d[i] > 240 && d[i + 1] < 20 && d[i + 2] > 240) hit++;
+    }
+    return { ratio: hit / Math.max(1, total), total };
+  });
+  check('自定义背景:不透明照片整幅铺满(不再有黑屏方块 / 透明孔)', synthetic && magenta.ratio > 0.35,
+    JSON.stringify(magenta));
+  await page.screenshot({ path: path.join(OUT, 'verify-custom-bg.png') });
+
+  /* 桌面的拖放入口:同一条处理链,换一种投递方式 */
+  const dropped = await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 320; c.height = 200;
+    const g = c.getContext('2d');
+    g.fillStyle = '#00ff00'; g.fillRect(0, 0, 320, 200);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], 'dropped.png', { type: 'image/png' }));
+    const zone = document.querySelector('.imged-bg');
+    zone.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    zone.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    return true;
+  });
+  await sleep(900);
+  const afterDrop = await page.evaluate(() => ({
+    status: document.querySelector('.imged-status')?.textContent || '',
+    bg: (() => {
+      const c = document.querySelector('.imged-canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let hit = 0; let total = 0;
+      for (let i = 0; i < d.length; i += 4 * 97) { total++; if (d[i] < 24 && d[i + 1] > 240 && d[i + 2] < 24) hit++; }
+      return hit / Math.max(1, total);
+    })(),
+  }));
+  check('自定义背景:桌面把图片拖到背景区也能换(拖放与选择器同一条处理链)',
+    dropped && /dropped.png/.test(afterDrop.status) && afterDrop.bg > 0.35, JSON.stringify(afterDrop));
+
+  /* 「移除」回到默认背景,自定义格回到空态 */
+  await page.evaluate(() => document.querySelector('[data-bg-custom-act="clear"]').click());
+  await sleep(500);
+  const afterClear = await page.evaluate(() => ({
+    customSelected: document.querySelector('.imged-bg-custom')?.classList.contains('is-selected'),
+    customHasImage: document.querySelector('.imged-bg-custom')?.classList.contains('has-image'),
+    actsHidden: document.querySelector('.imged-bg-custom-acts')?.hidden,
+    thumbHidden: document.querySelector('.imged-bg-custom-thumb')?.hidden,
+    defaultSelected: document.querySelector('[data-bg="0"]')?.classList.contains('is-selected'),
+  }));
+  check('自定义背景:移除后回到默认背景、自定义格回到空态',
+    afterClear.customSelected === false && afterClear.customHasImage === false
+      && afterClear.actsHidden === true && afterClear.thumbHidden === true && afterClear.defaultSelected === true,
+    JSON.stringify(afterClear));
+  check('自定义背景:移除后画面回到内置默认背景', (await bgFingerprint()) === beforeUpload,
+    JSON.stringify({ before: beforeUpload, after: await bgFingerprint() }));
+
   await page.screenshot({ path: path.join(OUT, 'verify-initial.png') });
 
   /* ---- 名片:190 张素材 / 分类 / 搜索 / 键盘 / 自由覆盖 / 拖动缩放 ---- */
@@ -165,8 +305,8 @@ const parseNormal = (meta) => {
   await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 10000 });
   await sleep(450);
   const picker = await page.evaluate(() => ({
-    items: document.querySelectorAll('.imged-card-item').length,
-    visible: [...document.querySelectorAll('.imged-card-item')].filter((e) => !e.hidden).length,
+    items: document.querySelectorAll('.imged-card-item:not(.imged-card-custom)').length,
+    visible: [...document.querySelectorAll('.imged-card-item:not(.imged-card-custom)')].filter((e) => !e.hidden).length,
     tabs: [...document.querySelectorAll('[data-card-tab]')].map((b) => b.textContent.trim()),
     count: document.querySelector('.imged-picker-count').textContent,
     focus: document.activeElement?.id,
@@ -182,7 +322,7 @@ const parseNormal = (meta) => {
   await page.evaluate(() => document.querySelector('[data-card-tab="skin"]').click());
   await sleep(150);
   const skinTab = await page.evaluate(() => ({
-    visible: [...document.querySelectorAll('.imged-card-item')].filter((e) => !e.hidden).length,
+    visible: [...document.querySelectorAll('.imged-card-item:not(.imged-card-custom)')].filter((e) => !e.hidden).length,
     count: document.querySelector('.imged-picker-count').textContent,
     open: document.querySelector('.imged-picker').open,
   }));
@@ -196,7 +336,7 @@ const parseNormal = (meta) => {
   });
   await sleep(150);
   const cardSearch = await page.evaluate(() => ({
-    visible: [...document.querySelectorAll('.imged-card-item')].filter((e) => !e.hidden).length,
+    visible: [...document.querySelectorAll('.imged-card-item:not(.imged-card-custom)')].filter((e) => !e.hidden).length,
     clearVisible: !document.querySelector('[data-imged="clear-card-search"]').hidden,
     count: document.querySelector('.imged-picker-count').textContent,
     open: document.querySelector('.imged-picker').open,
@@ -209,7 +349,7 @@ const parseNormal = (meta) => {
   await sleep(150);
   const searchCleared = await page.evaluate(() => ({
     value: document.querySelector('#imgedCardSearch').value,
-    visible: [...document.querySelectorAll('.imged-card-item')].filter((e) => !e.hidden).length,
+    visible: [...document.querySelectorAll('.imged-card-item:not(.imged-card-custom)')].filter((e) => !e.hidden).length,
     tabStops: [...document.querySelectorAll('.imged-card-item')].filter((e) => e.tabIndex === 0).length,
     open: document.querySelector('.imged-picker').open,
   }));
@@ -440,6 +580,136 @@ const parseNormal = (meta) => {
     selectedInPicker.chosen === 'Bit B' && selectedInPicker.pressed === 'true'
       && escClosed.open === false && escClosed.focus === 'pick-card', JSON.stringify({ selectedInPicker, escClosed }));
 
+  /* ---- 自定义名片:上传 / 换图 / 移除 / 撤销 ---- */
+  const screenPixel = () => page.evaluate(() => {
+    const c = document.querySelector('.imged-canvas');
+    return Array.from(c.getContext('2d').getImageData(1240, 500, 1, 1).data);
+  });
+  await page.evaluate(() => document.querySelector('[data-imged="clear-card"]').click());
+  await sleep(300);
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 5000 });
+  await sleep(250);
+  const customTile = await page.evaluate(() => {
+    const grid = document.querySelector('#imgedCardGrid');
+    const tile = document.querySelector('.imged-card-custom');
+    return {
+      exists: !!tile,
+      first: grid.firstElementChild === tile,
+      items: grid.querySelectorAll('.imged-card-item').length,
+      hasImage: tile.classList.contains('has-image'),
+      imgHidden: document.querySelector('.imged-card-custom-img').hidden,
+      actsHidden: document.querySelector('.imged-card-custom-acts').hidden,
+      count: document.querySelector('.imged-picker-count').textContent,
+      hasFile: !!document.querySelector('.imged-card-file'),
+    };
+  });
+  check('自定义名片:选择器首格是「上传」,190 张内置照旧(计数不含上传格)',
+    customTile.exists && customTile.first && customTile.items === 191 && customTile.hasFile
+      && customTile.hasImage === false && customTile.imgHidden === true && customTile.actsHidden === true
+      && customTile.count === '显示 190 / 190', JSON.stringify(customTile));
+
+  const cardFileInput = await page.$('.imged-card-file');
+  await cardFileInput.uploadFile(path.resolve('pictures/settlement/backgrounds/Settlement_Sp_40.png'));
+  await page.waitForFunction(() => /Settlement_Sp_40.png/.test(document.querySelector('.imged-card-name')?.textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(500);
+  const cardUploaded = await page.evaluate(() => {
+    const c = document.querySelector('.imged-canvas');
+    const d = c.getContext('2d').getImageData(1240, 500, 1, 1).data;
+    const tile = document.querySelector('.imged-card-custom');
+    return {
+      pickerOpen: document.querySelector('.imged-picker').open,
+      name: document.querySelector('.imged-card-name').textContent,
+      source: document.querySelector('.imged-card-source').textContent,
+      modesHidden: document.querySelector('.imged-card-modes').hidden,
+      clearHidden: document.querySelector('[data-imged="clear-card"]').hidden,
+      tileSelected: tile.classList.contains('is-selected'),
+      tileHasImage: tile.classList.contains('has-image'),
+      thumbSrc: (document.querySelector('.imged-card-current .imged-card-thumb img')?.getAttribute('src') || '').slice(0, 5),
+      pixel: Array.from(d),
+      status: document.querySelector('.imged-status').textContent,
+    };
+  });
+  check('自定义名片:选文件后立刻应用(选择器关闭、名称/来源/模式/恢复默认都在)',
+    cardUploaded.pickerOpen === false && cardUploaded.name === 'Settlement_Sp_40.png'
+      && /本地上传 · 2592×1440/.test(cardUploaded.source) && cardUploaded.modesHidden === false
+      && cardUploaded.clearHidden === false && cardUploaded.tileSelected && cardUploaded.tileHasImage
+      && cardUploaded.thumbSrc === 'blob:' && /自定义名片/.test(cardUploaded.status), JSON.stringify(cardUploaded));
+  check('自定义名片:画面里真的画出来了(手机屏幕里的像素不是黑的)',
+    cardUploaded.pixel[3] === 255 && (cardUploaded.pixel[0] + cardUploaded.pixel[1] + cardUploaded.pixel[2]) > 15,
+    JSON.stringify(cardUploaded.pixel));
+  await page.screenshot({ path: path.join(OUT, 'verify-card-custom.png') });
+
+  /* 换图:同名不同图,透视 cache 必须失效(靠 customCard.seq 换 key) */
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 320; c.height = 480;
+    const g = c.getContext('2d');
+    g.fillStyle = '#ff00ff'; g.fillRect(0, 0, 320, 480);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], 'magenta-card.png', { type: 'image/png' }));
+    const input = document.querySelector('.imged-card-file');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForFunction(() => /magenta-card.png/.test(document.querySelector('.imged-card-name')?.textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(500);
+  const cardReplaced = await screenPixel();
+  check('自定义名片:换一张立刻生效(像素换成新图,不吃上一张的透视缓存)',
+    cardReplaced[0] > 150 && cardReplaced[2] > 150 && cardReplaced[1] < 90, JSON.stringify(cardReplaced));
+
+  /* 移除:角上的 × 让名片回到"没有名片" */
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 5000 });
+  await sleep(200);
+  await page.evaluate(() => document.querySelector('[data-card-custom-act="remove"]').click());
+  await sleep(500);
+  const cardRemoved = await page.evaluate(() => ({
+    name: document.querySelector('.imged-card-name').textContent,
+    tileHasImage: document.querySelector('.imged-card-custom').classList.contains('has-image'),
+    tileSelected: document.querySelector('.imged-card-custom').classList.contains('is-selected'),
+    imgHidden: document.querySelector('.imged-card-custom-img').hidden,
+    clearHidden: document.querySelector('[data-imged="clear-card"]').hidden,
+    pickerOpen: document.querySelector('.imged-picker').open,
+  }));
+  check('自定义名片:角上的「移除」清掉图片并回到未选状态',
+    cardRemoved.name === '选择名片' && cardRemoved.tileHasImage === false && cardRemoved.tileSelected === false
+      && cardRemoved.imgHidden === true && cardRemoved.clearHidden === true, JSON.stringify(cardRemoved));
+  await page.keyboard.press('Escape');
+  await sleep(250);
+
+  /* 撤销修改:自定义名片和换背景同一级,一起丢掉 */
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 5000 });
+  await sleep(200);
+  await page.evaluate(() => document.querySelector('[data-card-id="business/Ma1/Card_Ma1_vx_4i_Bit_B"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-card-name').textContent === 'Bit B', { timeout: 30000 });
+  await sleep(400);
+  const cardFileInput2 = await page.$('.imged-card-file');
+  await cardFileInput2.uploadFile(path.resolve('pictures/settlement/backgrounds/Settlement_Sp_21.png'));
+  await page.waitForFunction(() => /Settlement_Sp_21.png/.test(document.querySelector('.imged-card-name')?.textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(400);
+  await page.evaluate(() => document.querySelector('[data-imged="reset"]').click());
+  await sleep(600);
+  const cardAfterReset = await page.evaluate(() => ({
+    name: document.querySelector('.imged-card-name').textContent,
+    tileHasImage: document.querySelector('.imged-card-custom').classList.contains('has-image'),
+    resetOff: document.querySelector('[data-imged="reset"]').disabled,
+  }));
+  check('自定义名片:「撤销修改」把上传的名片一起清掉',
+    cardAfterReset.name === '选择名片' && cardAfterReset.tileHasImage === false && cardAfterReset.resetOff,
+    JSON.stringify(cardAfterReset));
+
+  /* 后面「导出 PNG」用例要求画面里有一张名片(整幅不透明 + 屏幕中心是名片色):
+   * 上一段把名片清掉了,这里补回内置的 Bit B(走的是同一条 chooseCard 路)。 */
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 5000 });
+  await sleep(200);
+  await page.evaluate(() => document.querySelector('[data-card-id="business/Ma1/Card_Ma1_vx_4i_Bit_B"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-card-name').textContent === 'Bit B', { timeout: 30000 });
+  await sleep(500);
+
   /* ---- 滚轮缩放(以鼠标为中心) ---- */
   const view = await page.evaluate(() => {
     const stage = document.querySelector('.imged-stage');
@@ -601,6 +871,7 @@ const parseNormal = (meta) => {
     !!exportedAlpha && exportedAlpha.w === 1920 && exportedAlpha.min === 255
       && exportedAlpha.center[3] === 255
       && (exportedAlpha.center[0] + exportedAlpha.center[1] + exportedAlpha.center[2]) > 15,
+
     JSON.stringify(exportedAlpha));
   check('导出:右上角结果卡展示文件名与「打开文件夹」',
     !result.hidden && result.state === 'ok' && result.title === 'PNG 已导出'
@@ -651,6 +922,124 @@ const parseNormal = (meta) => {
   check('桌面:撤销全部修改回到原值(名片也清掉)',
     reset.text === '撤离成功' && reset.pct === '100%' && reset.dirty === 0 && reset.resetOff
       && reset.cardName === '选择名片' && reset.cardClearHidden === true, JSON.stringify(reset));
+  /* ---- 右栏信息量:图层列表必须有高度、面板不溢出(2026-12 右栏改版) ---- */
+  const dock = await page.evaluate(() => {
+    const panel = document.querySelector('.imged-panel');
+    const list = document.querySelector('.imged-layers');
+    const row = document.querySelector('.imged-layer');
+    const rowH = row ? row.getBoundingClientRect().height : 0;
+    return {
+      panelOverflow: panel.scrollHeight - panel.clientHeight,
+      listH: Math.round(list.getBoundingClientRect().height),
+      rowH: Math.round(rowH),
+      rows: Math.round(list.getBoundingClientRect().height / Math.max(1, rowH)),
+      sceneOverflow: (() => { const b = document.querySelector('.imged-scene-body'); return b.scrollHeight - b.clientHeight; })(),
+      count: document.querySelector('.imged-count').textContent,
+      /* 背景缩略图不许再退化成 57×36:最小 76×54(用户:「在一定比例下会变得过小」) */
+      tile: (() => { const t = document.querySelector('.imged-bg-item'); const r = t.getBoundingClientRect(); return { w: Math.round(r.width), h: Math.round(r.height) }; })(),
+    };
+  });
+  check('右栏:文字图层列表至少 5 行高、场景段完整、背景缩略图不小于 76×54、整个面板不溢出',
+    dock.panelOverflow <= 0 && dock.rows >= 5 && dock.sceneOverflow <= 0 && dock.count === '13'
+      && dock.tile.w >= 76 && dock.tile.h >= 54,
+    JSON.stringify(dock));
+
+  /* 1366×768(最常见的笔记本屏):以前图层列表只剩 8px,现在必须留得下 3 行 */
+  await page.setViewport({ width: 1366, height: 768, deviceScaleFactor: 1 });
+  await sleep(600);
+  const tight = await page.evaluate(() => {
+    const panel = document.querySelector('.imged-panel');
+    const list = document.querySelector('.imged-layers');
+    const row = document.querySelector('.imged-layer');
+    return {
+      panelOverflow: panel.scrollHeight - panel.clientHeight,
+      rows: Math.round(list.getBoundingClientRect().height / Math.max(1, row.getBoundingClientRect().height)),
+      stageW: Math.round(document.querySelector('.imged-stage').getBoundingClientRect().width),
+      ox: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      sceneCollapsed: document.querySelector('.imged-scene').classList.contains('is-collapsed'),
+    };
+  });
+  check('1366×768:矮窗口自动收起场景段,图层列表拿到 6 行以上、面板不溢出、舞台不被挤没',
+    tight.panelOverflow <= 0 && tight.sceneCollapsed && tight.rows >= 6 && tight.stageW > 900 && tight.ox <= 0,
+    JSON.stringify(tight));
+
+  /* 场景段折叠:收起后图层列表立刻拿回高度(这是"面板不够高"时的手动出路)。
+   * 1366×768 这一档进入页面时场景已经自动收起,所以先展开再收起,量两次差值。 */
+  const fold = await page.evaluate(() => {
+    const scene = document.querySelector('.imged-scene');
+    const head = document.querySelector('.imged-scene-head');
+    const list = document.querySelector('.imged-layers');
+    if (scene.classList.contains('is-collapsed')) head.click();
+    const expanded = Math.round(list.getBoundingClientRect().height);
+    head.click();
+    return {
+      expanded,
+      collapsed: Math.round(list.getBoundingClientRect().height),
+      isCollapsed: scene.classList.contains('is-collapsed'),
+      aria: head.getAttribute('aria-expanded'),
+      sum: document.querySelector('.imged-scene-sum').textContent,
+    };
+  });
+  check('右栏:场景段可折叠,收起后图层列表变高并显示当前背景 / 名片',
+    fold.isCollapsed && fold.aria === 'false' && fold.collapsed > fold.expanded + 80 && /·/.test(fold.sum),
+    JSON.stringify(fold));
+  await page.evaluate(() => document.querySelector('.imged-scene-head').click());
+  await sleep(200);
+
+  /* 右栏宽度:往左拖变宽并记住;双击把手回到默认(pointerdown 吞掉原生 dblclick,由脚本自己判) */
+  const wide0 = await page.evaluate(() => Math.round(document.querySelector('.imged-panel').getBoundingClientRect().width));
+  const grip = await page.evaluate(() => {
+    const r = document.querySelector('.imged-resizer').getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + 240 };
+  });
+  await page.mouse.move(grip.x, grip.y);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 64, grip.y, { steps: 6 });
+  await page.mouse.up();
+  await sleep(400);
+  const wide1 = await page.evaluate(() => ({
+    w: Math.round(document.querySelector('.imged-panel').getBoundingClientRect().width),
+    stored: Number(localStorage.getItem('dfae.image.panelWidth.v1')),
+    now: document.querySelector('.imged-resizer').getAttribute('aria-valuenow'),
+  }));
+  const grip2 = await page.evaluate(() => {
+    const r = document.querySelector('.imged-resizer').getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + 240 };
+  });
+  await page.mouse.click(grip2.x, grip2.y);
+  await sleep(60);
+  await page.mouse.click(grip2.x, grip2.y);
+  await sleep(500);
+  const wide2 = await page.evaluate(() => Math.round(document.querySelector('.imged-panel').getBoundingClientRect().width));
+  check('右栏宽度:拖动可加宽并写进 localStorage,双击把手回到默认',
+    wide1.w > wide0 + 40 && wide1.stored === wide1.w && wide1.now === String(wide1.w) && Math.abs(wide2 - 340) <= 1,
+    JSON.stringify({ wide0, wide1, wide2 }));
+  await page.setViewport({ width: 1480, height: 940, deviceScaleFactor: 1 });
+  await sleep(400);
+
+  /* 画布点选:先在列表里选中「零号大坝」量出它的框,换成另一层,再在画面上点回去 */
+  const canvasPick = await page.evaluate(() => {
+    const rows = [...document.querySelectorAll('.imged-layer')];
+    const find = (n) => rows.find((r) => r.querySelector('.imged-layer-name').textContent === n);
+    find('零号大坝').click();
+    const box = document.querySelector('.imged-sel-box').getBoundingClientRect();
+    rows[0].click();
+    return {
+      cx: Math.round(box.x + box.width / 2),
+      cy: Math.round(box.y + box.height / 2),
+      interim: document.querySelector('.imged-layer.is-selected .imged-layer-name').textContent,
+    };
+  });
+  await page.mouse.click(canvasPick.cx, canvasPick.cy);
+  await sleep(250);
+  const afterPick = await page.evaluate(() => ({
+    sel: document.querySelector('.imged-layer.is-selected .imged-layer-name').textContent,
+    text: document.querySelector('.imged-text').value,
+  }));
+  check('画布点选:在画面上点文字就选中那一层(不必回列表里找)',
+    canvasPick.interim !== '零号大坝' && afterPick.sel === '零号大坝' && afterPick.text === '零号大坝',
+    JSON.stringify({ canvasPick, afterPick }));
+
   check('桌面:图片编辑器无 JS 报错', errs.length === 0, errs.slice(0, 3).join(' | '));
   await page.close();
 }
@@ -680,11 +1069,43 @@ const parseNormal = (meta) => {
       right: Math.round(d.right),
       width: Math.round(d.width),
       ox: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-      items: document.querySelectorAll('.imged-card-item').length,
+      items: document.querySelectorAll('.imged-card-item:not(.imged-card-custom)').length,
     };
   });
   check('900px:名片选择器收进视口、190 张都在', pickerNarrow.left >= 0 && pickerNarrow.right <= 900
     && pickerNarrow.width > 600 && pickerNarrow.ox <= 0 && pickerNarrow.items === 190, JSON.stringify(pickerNarrow));
+  /* 触屏上「上传」格与它角上的移除圆片也要能点中:圆片 24px,格子在网格里排第一 */
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 240; c.height = 360;
+    const g = c.getContext('2d'); g.fillStyle = '#3a7bd5'; g.fillRect(0, 0, 240, 360);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], '手机自定义名片.png', { type: 'image/png' }));
+    const input = document.querySelector('.imged-card-file');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForFunction(() => /手机自定义名片/.test(document.querySelector('.imged-card-name')?.textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(400);
+  /* 上传后选择器会自动关掉(应用成功即退出),量圆片尺寸得再打开一次 */
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 5000 });
+  await sleep(300);
+  const customOnNarrow = await page.evaluate(() => {
+    const tile = document.querySelector('.imged-card-custom');
+    const act = document.querySelector('.imged-card-custom-act');
+    const b = act.getBoundingClientRect();
+    return {
+      hasImage: tile.classList.contains('has-image'),
+      selected: tile.classList.contains('is-selected'),
+      actW: Math.round(b.width), actH: Math.round(b.height),
+      ox: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+  check('900px:自定义名片在窄屏选择器里也能上传并选中(鼠标档圆片 18px,触屏档由 coarse 规则放大到 24)',
+    customOnNarrow.hasImage && customOnNarrow.selected && customOnNarrow.actW >= 18
+      && customOnNarrow.actH >= 18 && customOnNarrow.ox <= 0, JSON.stringify(customOnNarrow));
   await page.keyboard.press('Escape');
   await sleep(250);
   check('900px:无 JS 报错', errs.length === 0, errs.slice(0, 2).join(' | '));
@@ -821,6 +1242,145 @@ const parseNormal = (meta) => {
       && samePoint(cardTouchAfter.br, cardTouchBefore.br)
       && samePoint(cardTouchAfter.bl, cardTouchBefore.bl),
     JSON.stringify({ radius: handle.r, before: cardTouchBefore, after: cardTouchAfter }));
+
+  /* 触屏上传自定义名片:同一条 <input type=file> 路(安卓走系统相册),圆片按 coarse 放大到 24 */
+  await page.evaluate(async () => {
+    const c = document.createElement('canvas');
+    c.width = 240; c.height = 360;
+    const g = c.getContext('2d'); g.fillStyle = '#20c997'; g.fillRect(0, 0, 240, 360);
+    const blob = await new Promise((r) => c.toBlob(r, 'image/png'));
+    const dt = new DataTransfer();
+    dt.items.add(new File([blob], '触屏自定义名片.png', { type: 'image/png' }));
+    const input = document.querySelector('.imged-card-file');
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await page.waitForFunction(() => /触屏自定义名片/.test(document.querySelector('.imged-card-name')?.textContent || ''), { timeout: 20000, polling: 120 }).catch(() => {});
+  await sleep(500);
+  await page.evaluate(() => document.querySelector('[data-imged="pick-card"]').click());
+  await page.waitForFunction(() => document.querySelector('.imged-picker').open, { timeout: 10000 });
+  await sleep(300);
+  const customTouch = await page.evaluate(() => {
+    const tile = document.querySelector('.imged-card-custom');
+    const act = document.querySelector('.imged-card-custom-act');
+    const b = act.getBoundingClientRect();
+    return {
+      name: document.querySelector('.imged-card-name').textContent,
+      hasImage: tile.classList.contains('has-image'),
+      selected: tile.classList.contains('is-selected'),
+      actW: Math.round(b.width), actH: Math.round(b.height),
+      ox: document.documentElement.scrollWidth - innerWidth,
+    };
+  });
+  check('手机:自定义名片从系统选择器上传后选中,移除圆片按触屏放大到 24px',
+    customTouch.hasImage && customTouch.selected && customTouch.actW >= 24 && customTouch.actH >= 24
+      && customTouch.ox <= 0, JSON.stringify(customTouch));
+  await page.keyboard.press('Escape');
+  await sleep(200);
+
+  /* ---- 手机:选择图片编辑(2026-12) ----
+   * 顶栏在手机端是隐藏的,「结算图 / 干员名片」原本切不过去。控制条左侧改成一个触发器
+   * (仿动画编辑器的动画触发器),点开是两张卡片;切到干员名片后它的 重载/撤销/导出 也跟着搬进控制条。 */
+  const target0 = await page.evaluate(() => {
+    const t = document.querySelector('.imged-m-target');
+    return t ? { text: t.querySelector('.imged-m-target-name').textContent, h: Math.round(t.getBoundingClientRect().height), vis: t.getClientRects().length > 0 } : null;
+  });
+  await page.evaluate(() => document.querySelector('.imged-m-target').click());
+  await sleep(300);
+  const dialogInfo = await page.evaluate(() => {
+    const d = document.querySelector('.imged-target-dialog');
+    return { open: d.open, opts: [...d.querySelectorAll('.imged-target-opt')].map((o) => o.querySelector('b').textContent), w: Math.round(d.getBoundingClientRect().width) };
+  });
+  check('手机:控制条有「选择图片编辑」触发器,打开后列出结算图 / 干员名片',
+    !!target0 && target0.vis && target0.text === '结算图' && target0.h >= 40 && dialogInfo.open
+      && dialogInfo.opts.join('|') === '结算图|干员名片' && dialogInfo.w <= 390,
+    JSON.stringify({ target0, dialogInfo }));
+  await page.screenshot({ path: path.join(OUT, 'verify-mobile-target-dialog.png') });
+  await page.evaluate(() => document.querySelector('[data-imged-target="card"]').click());
+  await page.waitForFunction(() => { const p = document.querySelector('.opcard-panel'); return p && !p.hidden; }, { timeout: 180000, polling: 300 }).catch(() => {});
+  await sleep(1600);
+  const cardMobile = await page.evaluate(() => {
+    const visible = (el) => !!el && el.getClientRects().length > 0;
+    const row = document.querySelector('.imged-mobile-row');
+    const panel = document.querySelector('.opcard-panel');
+    const grip = panel.querySelector('.imged-m-grip');
+    const chips = panel.querySelector('.imged-m-chips');
+    return {
+      target: document.querySelector('.imged-m-target-name').textContent,
+      dialogClosed: !document.querySelector('.imged-target-dialog').open,
+      rowInOpcard: row.parentElement === document.querySelector('.opcard-host'),
+      rowButtons: [...row.querySelectorAll('.imged-btn')].filter(visible).map((b) => b.dataset.opcard || b.dataset.imged),
+      /* 手机端的干员名片编辑区与结算图共用同款拉条 + 分区 chips(同一个 mobile-sheet.ts) */
+      gripVis: visible(grip),
+      gripH: grip ? Math.round(grip.getBoundingClientRect().height) : 0,
+      chips: chips ? [...chips.querySelectorAll('.imged-m-chip')].map((c) => c.textContent.trim()) : [],
+      chipsVis: visible(chips),
+      tabsHidden: getComputedStyle(panel.querySelector('.opcard-tabs')).display === 'none',
+      sheetVar: panel.style.getPropertyValue('--imged-sheet'),
+      ox: document.documentElement.scrollWidth - innerWidth,
+    };
+  });
+  check('手机:选「干员名片」切过去,控制条出现它的 重载 / 撤销 / 导出;编辑区是同款拉条 + 分区 chips',
+    cardMobile.target === '干员名片' && cardMobile.dialogClosed && cardMobile.rowInOpcard
+      && cardMobile.rowButtons.includes('reload') && cardMobile.rowButtons.includes('reset') && cardMobile.rowButtons.includes('export')
+      && cardMobile.rowButtons.length === 3
+      && cardMobile.gripVis && cardMobile.gripH === 22 && cardMobile.chipsVis
+      && cardMobile.chips.join('|') === '背景|徽章|称号|文案|文字图层' && cardMobile.tabsHidden
+      && /px$/.test(cardMobile.sheetVar) && cardMobile.ox <= 0,
+    JSON.stringify(cardMobile));
+
+  /* 拉条:下拖收起、点按展开 —— 与结算图同一套吸附(实现都在 src/mobile-sheet.ts) */
+  const opSheetH = () => page.evaluate(() => Math.round(document.querySelector('.opcard-panel').getBoundingClientRect().height));
+  const opGripCenter = () => page.evaluate(() => {
+    const r = document.querySelector('.opcard-panel .imged-m-grip').getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  });
+  const oH0 = await opSheetH();
+  let og = await opGripCenter();
+  await page.mouse.move(og.x, og.y);
+  await page.mouse.down();
+  await page.mouse.move(og.x, og.y + 160, { steps: 10 });
+  await page.mouse.up();
+  await sleep(450);
+  const oH1 = await opSheetH();
+  og = await opGripCenter();
+  await page.mouse.click(og.x, og.y);
+  await sleep(450);
+  const oH2 = await opSheetH();
+  check('手机:干员名片的编辑区拉条下拖收起、点按展开(与结算图同一套)',
+    oH1 < oH0 - 80 && oH2 > oH1 + 80, JSON.stringify({ half: oH0, collapsed: oH1, expanded: oH2 }));
+
+  /* 分区 chips:点「徽章」= 切到徽章段并高亮该 chip */
+  await page.evaluate(() => document.querySelector('.opcard-panel [data-opcard-jump="badges"]').click());
+  await sleep(500);
+  const tabsMobile = await page.evaluate(() => ({
+    active: [...document.querySelectorAll('.opcard-panel .imged-m-chip')].filter((c) => c.getAttribute('aria-current') === 'true').map((c) => c.textContent.trim()),
+    shown: [...document.querySelectorAll('.opcard-scene [data-sec]')].filter((s) => !s.hidden).map((s) => s.dataset.sec),
+    badges: document.querySelectorAll('.opcard-badge').length,
+    badgeVisible: !!document.querySelector('.opcard-badge') && document.querySelector('.opcard-badge').getClientRects().length > 0,
+  }));
+  check('手机:干员名片分区 chips「徽章」一键可达(只剩徽章段可见、chip 高亮、徽章行看得见)',
+    tabsMobile.active.join('|') === '徽章' && tabsMobile.shown.join('|') === 'badges' && tabsMobile.badges === 3 && tabsMobile.badgeVisible,
+    JSON.stringify(tabsMobile));
+  await page.screenshot({ path: path.join(OUT, 'verify-mobile-opcard.png') });
+  await page.evaluate(() => document.querySelector('.imged-m-target').click());
+  await sleep(300);
+  await page.evaluate(() => document.querySelector('[data-imged-target="settlement"]').click());
+  await sleep(900);
+  const backMobile = await page.evaluate(() => {
+    const visible = (el) => !!el && el.getClientRects().length > 0;
+    const row = document.querySelector('.imged-mobile-row');
+    return {
+      target: document.querySelector('.imged-m-target-name').textContent,
+      rowInBody: row.parentElement === document.querySelector('.imged-body'),
+      btnIds: [...row.querySelectorAll('.imged-btn')].filter(visible).map((b) => b.dataset.opcard || b.dataset.imged),
+      stageVis: visible(document.querySelector('.imged-stage')),
+    };
+  });
+  check('手机:从弹窗切回结算图,控制条只剩结算图自己的按钮',
+    backMobile.target === '结算图' && backMobile.rowInBody && backMobile.stageVis
+      && backMobile.btnIds.join('|') === 'reload-psd|reset|export-png',
+    JSON.stringify(backMobile));
 
   /* 横屏:舞台在左、编辑区停靠右侧,底部面板不再挤占高度 */
   await page.setViewport({ width: 844, height: 390, isMobile: true, hasTouch: true });

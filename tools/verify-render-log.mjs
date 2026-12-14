@@ -81,6 +81,7 @@ const readState = (page) => page.evaluate(() => {
     lineCount: lines.length,
     tags: lines.map((l) => l.querySelector('.rl-tag')?.textContent || ''),
     firstLine: lines[0] ? lines[0].textContent : '',
+    firstTag: lines[0] ? (lines[0].querySelector('.rl-tag')?.textContent || '') : '',
     lastLine: lines.length ? lines[lines.length - 1].textContent : '',
     frameLines: lines.filter((l) => l.dataset.level === 'frame').map((l) => l.textContent),
     pageOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -101,6 +102,10 @@ const readState = (page) => page.evaluate(() => {
   check('桌面深色:帧行拆出了主渲染 / 总耗时', s.frameLines.some((l) => /主\d+\.\d/.test(l) && /总\d+\.\dms/.test(l)), s.frameLines[0]);
   check('桌面深色:帧行按帧记录(>= 6 行)', s.frameLines.length >= 6, s.frameLines.length);
   check('桌面深色:已打出的步骤标签包含 SPEC / CODEC / INIT / ENC', ['SPEC', 'CODEC', 'INIT', 'ENC'].every((t) => s.tags.includes(t)), [...new Set(s.tags)].join(','));
+  /* 帧行必须单独限量:609 帧的导出光帧行就 600+ 条,以前按总量从头部删,长导出会先把
+   * SYS / SPEC / CODEC / INIT 这些系统层事件行删干净 —— 复制出来的日志连第一行 SYS 都没有。 */
+  check('桌面深色:首行仍是 SYS(帧行不许把日志头挤掉)', s.firstTag === 'SYS', s.firstTag + ' | ' + s.firstLine.slice(0, 48));
+  check('桌面深色:帧行受单独上限约束(<= 120)', s.frameLines.length <= 120, s.frameLines.length);
   check('桌面深色:状态文案非空', s.state.length > 0, s.state);
   check('桌面深色:旧的 LIVE 圆点已移除', !s.hasLiveNode, s.hasLiveNode);
   check('桌面深色:用时在走', /^\d{2}:\d{2}\.\d$/.test(s.elapsed), s.elapsed);

@@ -1,0 +1,627 @@
+/* ============================================================================
+ * 干员名片编辑器样式(src/opcard-page.css)
+ * ---------------------------------------------------------------------------
+ * 只服务 #viewImage 里的 .opcard 子树。颜色 / 圆角 / 间距 / 控件高度全部取 style.css
+ * 的语义令牌;按钮 / 滑杆 / 输入框复用 image-page.css 的 .imged-btn / .imged-range /
+ * .imged-field 等公共件(它们是全局类,不在 .imged 下作用域),这里只写布局与专属块。
+ * ========================================================================== */
+
+.opcard {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  color: var(--text);
+  font-size: 13px;
+}
+.opcard *,
+.opcard *::before,
+.opcard *::after { box-sizing: border-box; }
+.opcard [hidden] { display: none !important; }
+
+/* ---------- 操作条 ----------
+ * 不是一条独立横条:它挂在顶栏右侧的 .imged-actions-slot 里,与结算图的
+ * .imged-actions 占同一个位置、同一套按钮顺序(重载 · 撤销 | 导出)。 */
+.opcard-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* ---------- 主体 ---------- */
+.opcard-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.opcard-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--sp-4);
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  background-color: var(--bg-deep);
+  background-size: 24px 24px, 24px 24px, 100% 100%, 100% 100%, 100% 100%;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--line) 55%, transparent) 1px, transparent 1px),
+    linear-gradient(to right, color-mix(in srgb, var(--line) 100%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--line) 100%, transparent) 1px, transparent 1px),
+    radial-gradient(circle at center, color-mix(in srgb, var(--text-3) 45%, transparent) 0 2px, transparent 2px);
+  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
+  background-position: 0 0, 0 0, center, center, center;
+}
+.opcard-stage.is-panning { cursor: grabbing; }
+
+.opcard-canvas-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  transform: translate(-50%, -50%);
+  line-height: 0;
+}
+.opcard-scale {
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  line-height: 0;
+  background-color: var(--surface-2);
+  background-image:
+    linear-gradient(45deg, var(--surface-3) 25%, transparent 25%, transparent 75%, var(--surface-3) 75%),
+    linear-gradient(45deg, var(--surface-3) 25%, transparent 25%, transparent 75%, var(--surface-3) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  box-shadow: var(--shadow-2);
+}
+.opcard-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* ---------- 舞台上的浮层 ---------- */
+.opcard-zoom {
+  position: absolute;
+  left: 50%;
+  bottom: var(--sp-3);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  transform: translateX(-50%);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  box-shadow: var(--shadow-2);
+  backdrop-filter: blur(6px);
+}
+.opcard-result {
+  position: absolute;
+  right: var(--sp-3);
+  bottom: var(--sp-3);
+  z-index: 5;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  max-width: min(360px, calc(100% - 2 * var(--sp-3)));
+  padding: var(--sp-2) var(--sp-3);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-3);
+}
+.opcard-result[data-state='error'] { border-color: var(--danger, #b3261e); }
+.opcard-result-body { min-width: 0; }
+.opcard-result-title { margin: 0; font-weight: 600; font-size: 12.5px; }
+.opcard-result-name {
+  margin: 2px 0 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.opcard-result-note { margin: 2px 0 0; color: var(--text-3); font-size: 11.5px; line-height: 1.4; }
+.opcard-result-actions { display: flex; gap: var(--sp-1); margin-top: var(--sp-2); }
+
+.opcard-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6);
+  text-align: center;
+  pointer-events: none;
+}
+.opcard-empty > * { pointer-events: auto; }
+.opcard-empty-ico { display: inline-flex; width: 44px; height: 44px; color: var(--text-3); }
+.opcard-empty-ico svg { width: 100%; height: 100%; }
+.opcard-empty-title { margin: 0; font-weight: 600; }
+.opcard-empty-desc { margin: 0; max-width: 360px; color: var(--text-3); font-size: 12px; line-height: 1.5; }
+
+.opcard-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  background: color-mix(in srgb, var(--bg-deep) 72%, transparent);
+  backdrop-filter: blur(2px);
+}
+.opcard-loading-text { color: var(--text-2); font-size: 12px; }
+.opcard-progress-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  background: var(--brand);
+  transition: transform 140ms linear;
+}
+.opcard-status {
+  position: absolute;
+  left: 50%;
+  top: var(--sp-3);
+  z-index: 5;
+  max-width: min(560px, calc(100% - 2 * var(--sp-3)));
+  margin: 0;
+  padding: 5px var(--sp-3);
+  transform: translateX(-50%);
+  color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: var(--shadow-1);
+}
+.opcard-status[data-state='error'] { color: var(--danger, #b3261e); border-color: color-mix(in srgb, var(--danger, #b3261e) 40%, var(--line)); }
+
+/* ---------- 右栏 ----------
+ * 与结算图同一套结构:**素材段(可折叠)/ 文字图层 / 属性** 三段,各有底线。
+ * 以前这里是"一条长列 + 整块面板滚动":背景 200 + 徽章 270 + 称号 + 状态 + 图层 + 属性
+ * 一共 1428px,挤在 766 的面板里,图层列表只剩 64px(用户:"根本就看不见什么东西")。 */
+.opcard-panel {
+  position: relative;
+  flex: none;
+  /* 与结算图右栏同一个宽度来源(src/panel-resizer.ts 的 --imged-panel-w):
+   * 在一个页签里把右栏拖宽,切过去画布边界也不跳。没拖过就是 340。 */
+  width: var(--imged-panel-w, 340px);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+}
+/* 素材段改成"分区 tab":一次只露一段(背景/徽章/称号/文案),场景段按当前分区的内容高度
+ * 自己定高(flex: 0 1 auto),剩下的全给文字图层列表。内容太高时最多涨到 52vh 再内部滚。
+ * 收起后不再参与分高度,图层列表接手整段。 */
+.opcard-scene {
+  flex: 0 1 auto;
+  min-height: 120px;
+}
+.opcard-scene.is-collapsed {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+.opcard-scene .imged-scene-body {
+  max-height: min(52vh, 440px);
+  overflow-y: auto;
+}
+.opcard-layers-zone {
+  flex: 1 1 auto;
+  min-height: 150px;
+}
+
+/* ---------- 素材分区 tab(背景 / 徽章 3 / 称号 2 / 文案) ----------
+ * 以前四段上下叠在一段可滚区里,徽章与称号被顶到视野外 —— 用户「几乎找不到徽章和称号」。
+ * 现在每个分区一个平铺入口,同一时刻只显示一段,滚动条只属于这一段。 */
+.opcard-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  padding: 8px var(--sp-4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.opcard-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  height: var(--h-ctl);
+  padding: 0 var(--sp-2);
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.opcard-tab b { color: var(--text-3); font-weight: 500; font-variant-numeric: tabular-nums; }
+.opcard-tab:hover { color: var(--text); background: var(--surface-hover); border-color: var(--line-accent); }
+.opcard-tab:active { background: var(--surface-3); transform: scale(0.985); }
+.opcard-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.opcard-tab.is-active {
+  color: var(--on-brand);
+  background: var(--brand);
+  border-color: transparent;
+  font-weight: 600;
+}
+.opcard-tab.is-active b { color: var(--on-brand); }
+.opcard-sec {
+  flex: none;
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--line);
+}
+/* 区块标题与结算图(.imged-bg-head / .imged-panel-head)逐字对齐:12.5px / 600 / --text-2。
+ * 两个编辑器的右栏必须看起来是同一块面板。 */
+.opcard-sec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.opcard-note {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 背景 */
+.opcard-bg-row { display: flex; gap: var(--sp-2); align-items: flex-start; }
+.opcard-bg-thumb {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 122px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  background: var(--surface-2);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.opcard-bg-thumb:hover { border-color: var(--line-accent); background: var(--surface-hover); }
+.opcard-bg-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.opcard-bg-thumb canvas { display: block; width: 100%; height: 100%; object-fit: cover; }
+.opcard-bg-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-size: 11px;
+}
+.opcard-bg-empty svg { width: 16px; height: 16px; }
+.opcard-bg-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.opcard-bg-name { margin: 0; color: var(--text-2); font-size: 11.5px; line-height: 1.4; word-break: break-all; }
+.opcard-bg-note { margin: 0; color: var(--text-3); font-size: 11px; line-height: 1.4; }
+.opcard-rows { display: flex; flex-direction: column; gap: var(--sp-1); margin-top: var(--sp-2); }
+.opcard-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+
+/* 徽章 / 称号行 */
+.opcard-badges,
+.opcard-titles { display: flex; flex-direction: column; gap: var(--sp-2); }
+.opcard-badge,
+.opcard-title {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+}
+.opcard-badge.is-hidden-slot { opacity: 0.62; }
+.opcard-badge-thumb,
+.opcard-title-thumb {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  background: var(--surface-3);
+  border: 1px dashed var(--line-strong);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.opcard-title-thumb { width: 56px; }
+.opcard-badge-thumb:hover,
+.opcard-title-thumb:hover { border-color: var(--line-accent); }
+.opcard-badge-thumb:focus-visible,
+.opcard-title-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.opcard-badge-thumb canvas,
+.opcard-title-thumb canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
+.opcard-badge-empty { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 10.5px; }
+.opcard-badge-empty svg { width: 14px; height: 14px; }
+.opcard-badge-main,
+.opcard-title-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.opcard-badge-name { margin: 0; color: var(--text); font-size: 12.5px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opcard-badge-meta { margin: 0; color: var(--text-3); font-size: 11px; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opcard-title-note { margin: 0; color: var(--text-3); font-size: 10.5px; line-height: 1.35; }
+.opcard-badge-acts { flex: none; display: flex; flex-direction: column; gap: 4px; }
+.opcard-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.opcard-icon-btn svg { width: 14px; height: 14px; }
+.opcard-icon-btn:hover { color: var(--text); background: var(--surface-hover); border-color: var(--line); }
+.opcard-icon-btn:active { background: var(--surface-3); }
+.opcard-icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.opcard-icon-btn.is-off { color: var(--text-3); }
+
+/* 文案状态 */
+.opcard-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  background: var(--surface-3);
+  border-radius: var(--r-sm);
+}
+.opcard-seg-btn {
+  flex: 1;
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.opcard-seg-btn:hover { color: var(--text); }
+.opcard-seg-btn:active { background: var(--surface-hover); }
+.opcard-seg-btn.is-active {
+  color: var(--text);
+  background: var(--surface);
+  border-color: var(--line);
+  font-weight: 600;
+}
+.opcard-seg-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.opcard-seg-hint { margin: var(--sp-2) 0 0; color: var(--text-3); font-size: 11px; line-height: 1.45; }
+
+/* 文字图层 */
+.opcard-panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px var(--sp-4) 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.opcard-count { color: var(--text-3); font-weight: 400; font-variant-numeric: tabular-nums; }
+.opcard-layers {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0 var(--sp-2) var(--sp-2);
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.opcard-layer-item { display: flex; align-items: stretch; gap: 2px; }
+.opcard-layer {
+  flex: 1;
+  min-width: 0;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px var(--sp-2);
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+.opcard-layer:hover { background: var(--surface-2); border-color: var(--line); }
+.opcard-layer:active { background: var(--surface-3); }
+.opcard-layer:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.opcard-layer.is-selected { background: var(--brand-subtle); border-color: var(--brand); color: var(--text); }
+.opcard-layer.is-inactive { opacity: 0.55; }
+.opcard-swatch { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line-strong); }
+.opcard-layer-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.opcard-layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opcard-layer-snippet { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opcard-dirty {
+  flex: none;
+  padding: 0 4px;
+  color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+  border-radius: 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+.opcard-eye {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  padding: 0;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+}
+.opcard-eye svg { width: 14px; height: 14px; }
+.opcard-eye:hover { color: var(--text); background: var(--surface-2); border-color: var(--line); }
+.opcard-eye:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.opcard-eye.is-off { color: var(--text-3); opacity: 0.7; }
+
+/* 检查器 */
+.opcard-inspector {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  /* 属性区固定在面板底部:文字内容被拖高时它自己滚,不把上面的图层列表挤掉 */
+  max-height: 52%;
+  padding: 8px var(--sp-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+}
+.opcard-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.opcard-sel-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.opcard-sel-name { overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.opcard-sel-meta { color: var(--text-3); font-size: 11px; }
+.opcard-inspector-acts { flex: none; display: flex; gap: 4px; }
+.opcard-inspector-acts .imged-btn svg { width: 13px; height: 13px; }
+.opcard-pct { color: var(--text-2); font-weight: 500; font-variant-numeric: tabular-nums; }
+.opcard-hint {
+  flex: none;
+  margin: 0;
+  padding: 6px var(--sp-4) 8px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- 素材选择器 ----------
+ * 弹窗的外壳 / 头 / 搜索 / 页签 / 网格 / 空态**全部复用结算图的 .imged-picker 那套类**
+ * (样式在 image-page.css),这里只补两类专属内容:
+ *   .opcard-pick-item   —— 方形缩略图的格子(结算图那边是 3:5 的竖卡);
+ *   .opcard-pick-plus   —— 「上传自己的图 / 徽章」那一格。 */
+.opcard-pick-item { align-items: stretch; }
+.opcard-pick-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  background: var(--surface-3);
+  border-radius: 4px;
+}
+.opcard-pick-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+.opcard-pick-plus { color: var(--text-2); background: var(--surface-2); border: 1px dashed var(--line-strong); }
+.opcard-pick-plus svg { width: 20px; height: 20px; }
+.opcard-pick-upload .imged-card-item-label { color: var(--text-2); }
+
+@media (max-width: 900px) {
+  .opcard-body { flex-direction: column; }
+  /* 单列:整块面板退化成一条可滚长列(桌面那套三段分区在窄屏没有意义) */
+  .opcard-panel {
+    width: 100%;
+    max-height: 48%;
+    overflow-y: auto;
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
+  .opcard-scene { flex: none; min-height: 0; }
+  .opcard-scene .imged-scene-body { max-height: none; overflow: visible; }
+  .opcard-layers-zone { flex: none; min-height: 0; }
+  .opcard-layers { flex: none; min-height: 0; max-height: 30vh; }
+  .opcard-inspector { max-height: none; overflow: visible; }
+  /* 单列时舞台拿一半以上:名片是 896×1440 的竖图,舞台再矮就只剩缩略图大小 */
+  .opcard-stage { min-height: 48%; }
+  .opcard-actions { padding: 6px var(--sp-3); }
+}
+/* 手机档:与结算图同一个「拉条 + 分区 chips」底部编辑区。
+ * 行为(拖动 / 吸附 / 点按切换 / chips 跳转)在 src/mobile-sheet.ts;
+ * 拉条 / chips / 面板高度变量复用的是 image-page.css 的 .imged-m-grip / .imged-m-chips / --imged-sheet。 */
+@media (max-width: 720px), (orientation: landscape) and (max-height: 619px) {
+  .opcard-panel {
+    flex: 0 0 auto;
+    height: var(--imged-sheet, 44vh);
+    height: var(--imged-sheet, 44dvh);
+    max-height: none;
+    min-height: 0;
+  }
+  .opcard-stage { flex: 1 1 auto; min-height: 120px; height: auto; }
+  .opcard-layers-zone { flex: none; min-height: 0; }
+  .opcard-layers { flex: none; min-height: 0; max-height: none; }
+  .opcard-sec { padding: var(--sp-3); }
+  /* 分区入口由拉条下的 chips 承担(与结算图一致):素材段里那一排同名 tab 在手机上不再重复出现 */
+  .opcard-tabs { display: none; }
+}
+/* 手机横屏(高度 ≤619):面板停靠一侧,高度交回 CSS(拉条隐藏、chips 保留) */
+@media (orientation: landscape) and (max-height: 619px) {
+  .opcard-panel { height: auto; max-height: 48%; }
+}
+/* 手机档才收按钮文字:900px 的平板宽度还能放得下「重载 PSD / 撤销修改」 */
+@media (max-width: 620px) {
+  .opcard-actions .imged-btn span:not(.imged-btn-text) { display: none; }
+}

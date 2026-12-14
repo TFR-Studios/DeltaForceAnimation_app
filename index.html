@@ -4,8 +4,9 @@
 <!-- 只有启动加载层的样式内联在 head 的 style 标签里:它必须在样式表就绪之前就能渲染,否则会白屏 -->
 <!-- 本文件里的 id 与 main.ts 顶部的 $() 常量一一对应,改名必须两边同步,否则取到 null 后静默失效 -->
 <!doctype html>
-<!-- data-rail="collapsed":侧边栏默认收起。写在标记上而不是等 JS 设,
-     这样首帧就是折叠态,不会先展开再"啪"地缩回去。展开过的用户由 start-screen.ts 改回 expanded。 -->
+<!-- data-rail="collapsed":侧边栏的**兜底**初始值。真正的"下次启动是否展开"由下面的内联脚本
+     从 dfae.ui.rail.default.v1 读出来(首次升级从旧键 dfae.ui.rail.v1 迁移一次),
+     所以首帧就是对的,不会先收起再"啪"地展开。判定与 src/prefs.ts 的 readRailDefault 保持一致。 -->
 <html lang="zh-CN" data-rail="collapsed">
   <head>
     <meta charset="UTF-8" />
@@ -37,6 +38,23 @@
         window.__DFAE_THEME = theme;
       })();
     </script>
+    <!-- 首屏侧栏:与上一段同理。dfae.ui.rail.default.v1 是「下次启动时是否展开」,
+         只有设置页写它;旧版本只有 dfae.ui.rail.v1(运行时),首次升级迁移一次。
+         同一份判定写在 src/prefs.ts 的 readRailDefault 里,两处必须一致。 -->
+    <script>
+      (function () {
+        var rail = 'collapsed';
+        try {
+          var saved = localStorage.getItem('dfae.ui.rail.default.v1');
+          if (!saved) {
+            saved = localStorage.getItem('dfae.ui.rail.v1') === 'expanded' ? 'expanded' : 'collapsed';
+            localStorage.setItem('dfae.ui.rail.default.v1', saved);
+          }
+          if (saved === 'expanded') rail = 'expanded';
+        } catch (e) { /* 存储不可用:保持默认收起 */ }
+        document.documentElement.dataset.rail = rail;
+      })();
+    </script>
     <!-- 启动加载界面(内联样式):不依赖外部 CSS,在样式表加载完成前即可显示,避免白屏。
          配色只用同一族的两个锚点色:#242424(深色底)/ #f2f2f4(浅色底),
          浅色分支由 <html data-theme="light"> 命中 —— 这两段必须内联,因为此刻
@@ -45,7 +63,7 @@
       /* 启动加载层的字体与主界面同一套(产品字体 + 系统兜底)。这里必须内联:
            此刻 src/style.css 还没到,拿不到 --font-ui;字体文件本身也还没开始下载,
            所以第一帧一定是系统字体渲染,font-display:swap 到位后换成产品字体 —— 不会白屏。 */
-      #app-loading{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#242424;color:#f2f2f4;transition:opacity .4s ease;font-family:"ProjectD Type","Segoe UI Variable Text","Segoe UI",system-ui,"Microsoft YaHei",sans-serif}
+      #app-loading{position:fixed;top: 0; right: 0; bottom: 0; left: 0;z-index:9999;display:flex;align-items:center;justify-content:center;background:#242424;color:#f2f2f4;transition:opacity .4s ease;font-family:"ProjectD Type","Segoe UI Variable Text","Segoe UI",system-ui,"Microsoft YaHei",sans-serif}
       #app-loading.is-hidden{opacity:0;pointer-events:none}
       html[data-theme="light"] #app-loading{background:#f2f2f4;color:#242424}
       .ld-term{width:380px;max-width:86vw;display:flex;flex-direction:column;gap:14px}
@@ -140,13 +158,13 @@
     </header>
 
     <div class="app-body">
-      <!-- 侧边导航轨(桌面):主页 / 编辑器 / 下载列表 / 关于。
+      <!-- 侧边导航轨(桌面):由核心导航 + 功能注册表现拼(见 src/features/nav.ts)。
            手机端在 mobile.css 里变成底部标签栏(同一份 DOM,不另写一套)。
            下载列表在手机端不出现:落点是系统相册,那套"定位/打开/重命名"对 content:// 没有对应能力。 -->
       <!-- 图标系统(2026-11):导航轨统一使用 Lucide 1.70.0 线性图标(ISC 许可,https://lucide.dev)——
            24×24 网格、2 单位描边、圆头圆角,同一份 SVG 在手机底部标签栏复用(tools/verify-rail-icons.mjs 守着)。
            轨内只允许这一种笔画:不要再混入填充式 Bootstrap / 手绘图标,那正是上一版"房子、播放键、喇叭是实心,
-           日志与关于却是细线"的来源。功能图标(顶栏、按钮)仍走填充式 .bi,导航轨与动作图标是两个层次,不要互相覆盖。
+           日志与设置却是细线"的来源。功能图标(顶栏、按钮)仍走填充式 .bi,导航轨与动作图标是两个层次,不要互相覆盖。
            图标版权与许可全文见 DESIGN.md「Iconography」。 -->
       <nav class="rail" id="appRail" aria-label="主导航">
         <!-- 收起 / 展开:桌面独占。手机端导航轨是底部标签栏,不需要收起 -->
@@ -325,6 +343,36 @@
               <span id="nextDurationVal">3.2s</span>
             </label>
           </div>
+        </div>
+        <!-- 音效(全端开放):给这套动画换一段自己的音效,并单独调它的音量。
+             两个入口共用同一个隐藏的 <input type=file>(accept=audio/*,**不写 capture** ——
+             写了安卓会跳相机);桌面还可以把音频文件直接拖进这张卡。
+             落盘规则与整个应用一致:音频只在本次会话里以 Blob URL 存活,刷新即还原,
+             只有音量百分比记在 localStorage(dfae.audio.gain.v1)。
+             样式在 style.css 的「音效卡片」段,手机端增量在 mobile.css。 -->
+        <div id="audioSection">
+        <h3>音效 <span id="audioCount"></span></h3>
+        <div class="audio-card" id="audioDrop">
+          <div class="audio-head">
+            <span class="audio-badge" id="audioBadge">内置</span>
+            <span class="audio-name" id="audioName">—</span>
+            <span class="audio-meta" id="audioMeta"></span>
+          </div>
+          <div class="audio-actions">
+            <label class="audio-upload" id="audioUpload" title="上传一段音效替换这套动画的声音(桌面也可以把文件拖进来)">
+              <input type="file" id="audioFile" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac,.opus" hidden />
+              <span>上传音效</span>
+            </label>
+            <button type="button" class="audio-act" id="btnAudioTry" title="按当前音量试听一遍">试听</button>
+            <button type="button" class="audio-act" id="btnAudioReset" title="丢掉上传的音效,恢复这套动画自带的音效" hidden>恢复内置</button>
+          </div>
+          <label class="audio-vol" title="音效音量:预览与导出共用同一个值,100% = 出厂音量">
+            <span class="audio-vol-name">音量</span>
+            <input type="range" id="audioGainRange" min="0" max="200" step="5" value="100" aria-label="音效音量" />
+            <span class="o-val" id="audioGainVal">100%</span>
+          </label>
+          <p class="audio-note" id="audioNote">支持 MP3 / WAV / M4A / OGG,不超过 24MB;也可以把文件直接拖进来。</p>
+        </div>
         </div>
         <!-- 报酬信息(仅任务弹窗动画显示):一个开关统一控制「预期报酬」「数字」与货币图标三者的显隐 -->
         <!-- 放在「文字图层」之前,是因为其中两项(预期报酬 / 数字)就列在紧随其后的列表里 -->
@@ -507,7 +555,7 @@
          主页(应用默认页)
          ------------------------------------------------------------
          刻意**不放动画列表**:选动画是编辑器里那条顶栏触发器 / 画廊的事,
-         主页只回答"我现在要干什么"。版本与更新检查挪到了「关于」。
+         主页只回答"我现在要干什么"。版本与更新检查在「设置 → 关于与更新」。
          桌面与手机同一份结构;手机端的差别(通栏按钮、底部标签栏)全在 mobile.css。
          ============================================================ -->
     <section class="page page-home" id="viewHome" hidden aria-labelledby="homeTitle">
@@ -565,89 +613,10 @@
       </div>
     </section>
 
-    <!-- ============================================================
-         关于:版本 / 检查更新 / 保存目录(仅桌面)/ 制作声明 / 许可
-         检查更新的逻辑仍然在 src/start-screen.ts:GitCode 优先,失败退 GitHub。
-         ============================================================ -->
-    <section class="page page-about" id="viewAbout" hidden aria-labelledby="aboutTitle">
-      <div class="page-scroll">
-        <header class="page-head">
-          <h1 class="page-title" id="aboutTitle">关于</h1>
-          <p class="page-sub">三角洲行动动画编辑器 · TFR-Studios</p>
-        </header>
-
-        <div class="about-card">
-          <div class="about-row">
-            <span class="about-label">版本</span>
-            <span class="about-value"><b id="aboutVersion">v1.0.5</b><span class="about-channel" id="aboutChannel">桌面版</span></span>
-          </div>
-          <div class="about-row">
-            <span class="about-label">更新</span>
-            <span class="about-actions">
-              <button type="button" class="about-btn" id="btnCheckUpdate" title="向 GitCode 查最新版本,连不上时自动改问 GitHub">
-                <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 1.4a6.6 6.6 0 0 1 6.24 4.5.85.85 0 1 1-1.6.58A4.9 4.9 0 0 0 3.3 7.7h1.4a.7.7 0 0 1 .5 1.2L3.16 11a.7.7 0 0 1-1 0L.12 8.9a.7.7 0 0 1 .5-1.2h1.5A6.6 6.6 0 0 1 8 1.4zm6.38 3.7 2.04 2.1a.7.7 0 0 1-.5 1.2h-1.5A6.6 6.6 0 0 1 2.1 11.9a.85.85 0 1 1 1.6-.58A4.9 4.9 0 0 0 12.7 8.3h-1.4a.7.7 0 0 1-.5-1.2z"/></svg>
-                <span>检查更新</span>
-              </button>
-            </span>
-          </div>
-          <div class="about-row">
-            <span class="about-label">自动检查</span>
-            <span class="about-actions">
-              <label class="popup-toggle about-auto" title="每次打开应用时自动向 GitCode 查一次最新版本(失败退 GitHub)">
-                <input type="checkbox" id="chkAutoUpdate" data-df-switch checked /> 启动时检查更新
-              </label>
-            </span>
-          </div>
-          <div class="update-status" id="updateStatus" role="status" aria-live="polite" data-state="idle" hidden></div>
-          <!-- 应用内更新的下载进度:只有桌面端「下载并安装」这条路会显示 -->
-          <div class="update-progress" id="updateProgress" hidden>
-            <div class="update-bar" id="updateBar" role="progressbar" aria-label="安装包下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="准备下载">
-              <div class="update-fill" id="updateFill"></div>
-            </div>
-            <span class="update-pct" id="updatePct">0%</span>
-            <button type="button" class="about-btn" id="btnCancelUpdate">取消</button>
-          </div>
-          <div class="about-row" id="aboutDirRow" hidden>
-            <span class="about-label">保存目录</span>
-            <span class="about-actions">
-              <button type="button" class="about-btn" id="btnOpenDir" title="在资源管理器里打开导出的视频所在的文件夹">
-                <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.6 3.2h4.2l1.5 1.7h7.1a1.4 1.4 0 0 1 1.4 1.4v6.6a1.4 1.4 0 0 1-1.4 1.4H1.6A1.4 1.4 0 0 1 .2 12.9V4.6a1.4 1.4 0 0 1 1.4-1.4z"/></svg>
-                <span>打开</span>
-              </button>
-              <code class="about-path" id="aboutPath"></code>
-            </span>
-          </div>
-        </div>
-
-        <div class="about-card about-craft-card">
-          <p class="about-craft">
-            <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M12.146.146a.5.5 0 0 1 .708 0l3 3a.5.5 0 0 1 0 .708l-10 10a.5.5 0 0 1-.168.11l-5 2a.5.5 0 0 1-.65-.65l2-5a.5.5 0 0 1 .11-.168zM11.207 2.5 13.5 4.793 14.793 3.5 12.5 1.207zm1.586 3L10.5 3.207 4 9.707V10h.5a.5.5 0 0 1 .5.5v.5h.5a.5.5 0 0 1 .5.5v.5h.293zm-9.761 5.175-.106.106-1.528 3.821 3.821-1.528.106-.106A.5.5 0 0 1 5 12.5V12h-.5a.5.5 0 0 1-.5-.5V11h-.5a.5.5 0 0 1-.468-.325"/></svg>
-            动画由人工使用 <b>AE</b> 制作,未使用 AI
-          </p>
-          <p class="about-meta">编辑器代码 GPL-3.0,动画素材版权归原游戏所有</p>
-          <!-- 手机端的设备快照:底栏点不动 / 界面被系统手势区压住 / 手机上被认成桌面端这类问题,
-               只有拿到这些数字才能远程定位 —— 视口与安全区、底栏落在哪、最近一次点击落在哪一格,
-               外加 UA / 内核 / 屏幕 / WebView 能力。桌面端由 JS 整块隐藏(见 start-screen.ts)。
-               「复制设备信息」把同一份数据连同标题行与 ISO 时间写进剪贴板,用户粘贴到聊天里就能发。 -->
-          <div class="about-row about-device-row" id="aboutDeviceRow" hidden>
-            <span class="about-label">设备</span>
-            <span class="about-actions">
-              <button type="button" class="about-btn" id="btnCopyDevice" title="把下面的设备信息复制到剪贴板,反馈问题时粘贴过来即可">
-                <svg class="bi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/><path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"/></svg>
-                <span id="btnCopyDeviceText">复制设备信息</span>
-              </button>
-            </span>
-          </div>
-          <p class="about-meta about-device" id="aboutDevice"></p>
-          <p class="about-meta about-device-status" id="aboutDeviceStatus" role="status" aria-live="polite"></p>
-          <p class="about-meta">
-            <a class="about-link" href="https://github.com/TFR-Studios/DeltaForceAnimation_app" target="_blank" rel="noopener noreferrer">GitHub</a>
-            <span class="about-sep">/</span>
-            <a class="about-link" href="https://gitcode.com/TFR-Studios/DeltaForceAnimation_app" target="_blank" rel="noopener noreferrer">GitCode</a>
-          </p>
-        </div>
-      </div>
-    </section>
+    <!-- 关于:已经并入「设置」页的「关于与更新」卡片(src/settings-page.ts)。
+         版本 / 检查更新 / 保存目录(仅桌面)/ 设备信息(仅手机)/ 许可都在那一张卡里,
+         所以这里不再有 #viewAbout。旧链接 ?view=about 与 dfae:navigate 'about'
+         由 src/start-screen.ts 的别名落到设置页并滚到卡片上。 -->
 
     <!-- ============================================================
          日志(应用运行记录)
@@ -915,7 +884,8 @@
            · 桌面 —— 居中的卡片,与导出浮层同一套浮层语言(遮罩 + 圆角 14 + --shadow-3),style.css 第 8.x 节;
            · 手机 —— 占满整屏的面板(顶部品牌标记、正文可滚、动作通栏贴底 + 安全区),mobile.css 第 12 节。
          逻辑与文案在 src/start-screen.ts 的「全屏更新提示」段:标题/版本/安装包/失败原因都写在那里,
-         这里只搭骨架 —— 与 #updateStatus 那条行内状态共用同一次检查结果,不重复发请求。 -->
+         这里只搭骨架。检查由设置页发起(发现新版本时派发 dfae:update-found),外壳据此开这层浮层;
+         应用内下载安装与"取消下载"(下载中「稍后再说」会变成它)也在这里。 -->
     <div class="upd-overlay" id="updateOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="updTitle" aria-describedby="updAsset" tabindex="-1">
       <div class="upd-card" id="updCard">
         <div class="upd-top">
@@ -1065,6 +1035,8 @@
       </div>
     </div>
 
+    </div>
+
     <!-- 状态栏:显示最近一次操作的结果或错误,出错时加 error 类变红(文案由 main.ts 的 setStatus 写入)
          文案写在内层 span 上:flex 容器上的 text-overflow 画不出省略号,长文案会被硬切掉;
          包一层之后 #statusbar.textContent 仍然读出同一段文本,校验脚本不受影响。 -->
@@ -1072,5 +1044,111 @@
     <!-- 模块入口:main.ts 会 import style.css 以及 lottie-web / mp4-muxer,最终由 Vite 打包成纯静态资源 -->
     <!-- 除动画数据包按需下载外不依赖后端;仅开发模式下有 /save-avi 中间件,用于把本地导出的文件取回 tools 目录 -->
     <script type="module" src="/src/main.ts"></script>
+
+    <!-- 启动看门狗(内联经典脚本,ES5):安卓系统 WebView 的内核版本可能低于打包目标,
+         模块脚本会整包 SyntaxError —— 页面只剩静态骨架:界面挤成一团、按钮全都没反应,
+         用户无法判断发生了什么。这段不是模块脚本,解析失败时它照样执行,所以能兜住:
+           ① 6s 内模块一行都没跑(语法失败 / 资源没加载出来)→ 盖一层可读说明;
+           ② 模块跑起来但中途抛错,且始终没进入 ready → 同样给出说明 + 原因;
+           ③ 正常启动则由 main.ts 把面板摘掉,用户看不到任何东西。
+         另外顺手做一次 flex gap 探测:Chromium < 84 没有 flex 容器的 gap,
+         手机壳的间距会整块塌掉(样式见 mobile.css 末尾的 data-gap 兜底)。 -->
+    <script>
+      (function () {
+        var root = document.documentElement;
+        try {
+          var probe = document.createElement('div');
+          probe.style.cssText = 'display:flex;gap:10px;position:absolute;top:-9999px;left:-9999px;visibility:hidden';
+          var a = document.createElement('i');
+          var b = document.createElement('i');
+          a.style.width = '10px';
+          b.style.width = '10px';
+          probe.appendChild(a);
+          probe.appendChild(b);
+          document.body.appendChild(probe);
+          var gapOk = probe.scrollWidth >= 30;
+          document.body.removeChild(probe);
+          root.setAttribute('data-gap', gapOk ? '1' : '0');
+        } catch (e) {
+          root.setAttribute('data-gap', '1');
+        }
+
+        var shown = false;
+        var dismissed = false;
+        var lastReason = '';
+        /* runtime=true:模块已经开始执行、但中途出错(不是内核太旧)。
+         * 这种情况给一枚「继续使用」——面板本身不该变成第二个"进不去的页面"。 */
+        function bootShow(reason, runtime) {
+          if (shown || dismissed || window.__DFAE_READY__) return;
+          shown = true;
+          var ua = navigator.userAgent || '';
+          var cm = /(?:Chromium|Chrome)\/(\d+)/.exec(ua);
+          var am = /Android\s+([\d.]+)/.exec(ua);
+          var ver = cm ? cm[1] : '未知';
+          var and = am ? am[1] : '未知';
+          var box = document.createElement('div');
+          box.id = 'dfae-boot-fail';
+          box.setAttribute('role', 'alert');
+          box.style.cssText = 'position:fixed;z-index:100000;top:0;right:0;bottom:0;left:0;background:#161618;color:#f2f2f4;' +
+            'padding:calc(env(safe-area-inset-top,0px) + 26px) 20px 26px;font-family:system-ui,"Microsoft YaHei",sans-serif;' +
+            'overflow:auto;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column';
+          var head = runtime ? '界面启动中断' : '界面没能启动';
+          var desc = runtime
+            ? '应用脚本已经开始运行,但在启动过程中出错了。可以复制诊断信息后反馈;界面可能仍有部分功能可用。'
+            : '这台设备的系统 WebView 内核版本过低,应用脚本没有执行。当前内核:<b style="color:#f2f2f4">Chromium ' + ver + '</b> · Android ' + and + '。在系统「应用商店」里更新 <b style="color:#f2f2f4">Android System WebView</b>(或做一次系统更新),然后重新打开应用。';
+          box.innerHTML = '<div style="font-size:18px;font-weight:600;margin-bottom:14px">' + head + '</div>' +
+            '<div style="font-size:13.5px;line-height:1.75;color:#c3c3cc;margin-bottom:12px">' + desc + '</div>' +
+            '<div id="dfae-boot-reason" style="font-size:12px;line-height:1.6;color:#8a8a94;word-break:break-all"></div>' +
+            '<div style="display:flex;margin-top:18px">' +
+            '<button id="dfae-boot-copy" type="button" style="flex:1 1 0;min-width:0;height:46px;margin-right:8px;border-radius:10px;border:1px solid #3a3a3f;background:#232327;color:#f2f2f4;font-size:13px">复制诊断</button>' +
+            '<button id="dfae-boot-continue" type="button" style="flex:1 1 0;min-width:0;height:46px;margin-right:8px;border-radius:10px;border:1px solid #3a3a3f;background:#232327;color:#f2f2f4;font-size:13px">继续使用</button>' +
+            '<button id="dfae-boot-reload" type="button" style="flex:1 1 0;min-width:0;height:46px;border-radius:10px;border:1px solid #f2f2f4;background:#f2f2f4;color:#161618;font-size:13px;font-weight:600">重新加载</button>' +
+            '</div>';
+          if (!document.body) return;
+          document.body.appendChild(box);
+          var reasonEl = document.getElementById('dfae-boot-reason');
+          if (reasonEl && reason) reasonEl.textContent = '原因:' + reason;
+          var copy = document.getElementById('dfae-boot-copy');
+          var reload = document.getElementById('dfae-boot-reload');
+          if (copy) copy.onclick = function () {
+            var text = 'UA: ' + ua + '\n内核: Chromium ' + ver + '\nAndroid: ' + and + '\n原因: ' + (reason || '');
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch (e) { /* 旧内核可能没有剪贴板权限 */ }
+            document.body.removeChild(ta);
+            copy.textContent = '已复制';
+          };
+          if (reload) reload.onclick = function () { location.reload(); };
+          var cont = document.getElementById('dfae-boot-continue');
+          if (cont) cont.onclick = function () {
+            dismissed = true;
+            if (box.parentNode) box.parentNode.removeChild(box);
+          };
+        }
+        window.addEventListener('error', function (ev) {
+          if (!ev) return;
+          if (ev.target && ev.target.tagName === 'SCRIPT') lastReason = '入口脚本加载失败';
+          else if (ev.message) lastReason = ev.message;
+          setTimeout(function () { if (!window.__DFAE_READY__) bootShow(lastReason); }, 1200);
+        }, true);
+        /* 启动链里的 promise 抛错不会触发 error 事件(只会是 unhandledrejection)。
+         * main.ts 的 boot() 是在 fluentReady.then 里调用的,它抛错以前没有任何人看见 ——
+         * 用户只看到加载页一直转。这里接住并显示出来。 */
+        window.addEventListener('unhandledrejection', function (ev) {
+          var r = ev && ev.reason;
+          var msg = r && (r.stack || r.message || String(r));
+          if (msg) lastReason = String(msg).slice(0, 400);
+          setTimeout(function () { if (!window.__DFAE_READY__) bootShow(lastReason, true); }, 800);
+        });
+        /* 供 main.ts 主动上报(boot() 的 .catch 会调它):比等 unhandledrejection 更确定。 */
+        window.__DFAE_BOOT_FAIL__ = function (reason) { lastReason = String(reason || lastReason); bootShow(lastReason, true); };
+        setTimeout(function () {
+          if (!window.__DFAE_READY__ && !window.__DFAE_MODULE_STARTED__) bootShow(lastReason || '入口脚本没有执行');
+        }, 6000);
+      })();
+    </script>
   </body>
 </html>

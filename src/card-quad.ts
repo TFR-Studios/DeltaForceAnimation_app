@@ -37,13 +37,16 @@ export function rotateQuadAround(quad: Quad, cx: number, cy: number, deg: number
 }
 
 type Source = { w: number; h: number; data: Uint8ClampedArray };
-const sourceCache = new WeakMap<HTMLImageElement, Source>();
+/** 可以当名片源图的两种东西:在线拉下来的原图(<img>),以及用户上传后被预缩过的 <canvas>。 */
+export type CardImageSource = HTMLImageElement | HTMLCanvasElement;
+const sourceCache = new WeakMap<CardImageSource, Source>();
 
-function sourceOf(img: HTMLImageElement): Source | null {
+function sourceOf(img: CardImageSource): Source | null {
   const cached = sourceCache.get(img);
   if (cached) return cached;
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
+  /* canvas 只有 width/height;img 优先用 naturalWidth(带 EXIF 旋转后的真实像素尺寸) */
+  const w = (img as HTMLImageElement).naturalWidth || img.width;
+  const h = (img as HTMLImageElement).naturalHeight || img.height;
   if (!w || !h) return null;
   const c = document.createElement('canvas');
   c.width = w;
@@ -107,7 +110,7 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /** 把名片原图透视映射到 quad;输出文档尺寸画布,四边形外透明。可传入复用画布。 */
 export function warpImageToQuad(
-  img: HTMLImageElement,
+  img: CardImageSource,
   quad: Quad,
   docWidth: number,
   docHeight: number,

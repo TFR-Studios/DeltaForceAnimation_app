@@ -312,6 +312,62 @@ try {
   const framePlaying = await stopRec();
   await page.evaluate(() => { try { window.__anim?.pause?.(); } catch { /* ignore */ } });
 
+  /* ---------- 8. 浮动胶囊底栏:展开 ⇄ 收起成圆形按钮 ----------
+   * 底栏从"页面下面的一条 56px 横条"变成"浮在内容之上的胶囊",而且是两态的
+   * (pill ⇄ fab,状态存 localStorage)。这里全部用真实触摸点:
+   * 胶囊同时受 start-screen 的 pointerup 命中判定与自己的折叠钮管理,
+   * 脚本 .click() 会把"手指按下去到底发生了什么"整段绕过。 */
+  const railInfo = () => page.evaluate(() => {
+    const rail = document.querySelector('.rail');
+    const fold = document.querySelector('.m-rail-fold');
+    const fab = document.querySelector('.m-rail-fab');
+    const box = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), cx: b.x + b.width / 2, cy: b.y + b.height / 2 }; };
+    return {
+      mode: rail.dataset.navMode,
+      pos: getComputedStyle(rail).position,
+      z: Number(getComputedStyle(rail).zIndex) || 0,
+      vh: innerHeight, vw: innerWidth,
+      rail: box(rail), fold: box(fold), fab: box(fab),
+      cells: [...rail.querySelectorAll('.rail-item')].filter((b) => b.getClientRects().length > 0).length,
+      stored: localStorage.getItem('dfae.ui.mobileNav.v1'),
+    };
+  });
+  const tapAt = async (p) => { await touch('touchStart', [p]); await sleep(60); await touch('touchEnd', []); await sleep(280); };
+
+  const pill0 = await railInfo();
+  check('胶囊:浮在内容之上(fixed,层级低于浮层 9000)', pill0.pos === 'fixed' && pill0.z > 0 && pill0.z < 9000, pill0.pos + ' z=' + pill0.z);
+  check('胶囊:离底 ≥12px、左右不出视口', pill0.vh - (pill0.rail.y + pill0.rail.h) >= 12 && pill0.rail.x >= 11 && pill0.rail.x + pill0.rail.w <= pill0.vw - 11,
+    JSON.stringify(pill0.rail) + ' vh=' + pill0.vh);
+  check('胶囊:五格 + 折叠钮(命中区 ≥44)', pill0.cells === 5 && !!pill0.fold && pill0.fold.w >= 44 && pill0.fold.h >= 44,
+    'cells=' + pill0.cells + ' fold=' + JSON.stringify(pill0.fold));
+
+  await tapAt({ x: pill0.fold.cx, y: pill0.fold.cy });
+  const fab1 = await railInfo();
+  check('胶囊:点折叠钮收成圆形按钮', fab1.mode === 'fab' && !!fab1.fab && fab1.fab.w >= 44 && fab1.fab.h >= 44, fab1.mode + ' ' + JSON.stringify(fab1.fab));
+  check('胶囊:收起态写进 localStorage(dfae.ui.mobileNav.v1)', fab1.stored === 'fab', String(fab1.stored));
+  check('胶囊:收起后整颗圆钮贴在右下且离底 ≥12px', fab1.rail.w <= 56 && fab1.vh - (fab1.rail.y + fab1.rail.h) >= 12 && fab1.rail.x + fab1.rail.w <= fab1.vw - 11,
+    JSON.stringify(fab1.rail));
+
+  await tapAt({ x: fab1.fab.cx, y: fab1.fab.cy });
+  const pill1 = await railInfo();
+  check('胶囊:点圆钮重新展开(五格回来、存回 pill)', pill1.mode === 'pill' && pill1.cells === 5 && pill1.stored === 'pill',
+    pill1.mode + ' cells=' + pill1.cells + ' stored=' + pill1.stored);
+
+  /* 收起后刷新一次:形态只认 localStorage(不靠 URL、不靠会话内变量) */
+  await tapAt({ x: pill1.fold.cx, y: pill1.fold.cy });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => document.getElementById('app-loading')?.classList.contains('is-hidden'), { timeout: 120000, polling: 100 }).catch(() => {});
+  await sleep(900);
+  const reloaded = await railInfo();
+  /* 形态真源拆成两个键(见 AGENTS.md):default.v1 = 下次启动的默认值(只有设置页写),
+   * mobileNav.v1 = 当前会话(折叠钮写)。启动**不读**会话键,所以刷新后回到默认形态,
+   * 会话键仍停在 'fab' —— 这条同时守着"写了"和"启动不读"。 */
+  check('胶囊:刷新后回到下次启动的默认形态(会话键只影响当次会话)',
+    reloaded.mode === 'pill' && reloaded.stored === 'fab', reloaded.mode + ' stored=' + reloaded.stored);
+  /* 还原成展开态:下一次跑从默认形态开始,不给别人留一个"初始就是收起"的现场 */
+  await tapAt({ x: reloaded.fab.cx, y: reloaded.fab.cy });
+  check('胶囊:能展开还原(收尾不留下脏状态)', (await railInfo()).mode === 'pill');
+
   check('无 JS 报错', errs.length === 0, errs.slice(0, 4).join(' | '));
 
   console.log(out.join('\n'));
