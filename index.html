@@ -245,16 +245,16 @@
           <span class="frame">缩放 <b id="zoomInfo">100%</b></span>
           <button id="btnResetView" type="button" title="复位视图(也可双击预览区)">复位视图</button>
           <label>导出格式
-            <select id="selFormat" data-df-select title="导出格式:使用当前背景色;勾选透明背景时自动导出 AVI">
+            <select id="selFormat" data-df-select title="导出格式:使用当前背景色;勾选透明背景时可选透明 AVI 或 MOV(ProRes 4444)">
               <option value="mp4">MP4</option>
               <option value="avi">AVI</option>
               <option value="prores">MOV (ProRes)</option>
             </select>
           </label>
           <!-- ProRes 档位:只在导出格式选 MOV (ProRes) 时显示(见 main.ts 的 syncExportFormatUI)。
-               422 系列面向常规剪辑(默认 422 HQ);4444 / 4444 XQ 面向最高画质与后续透明扩展。 -->
+               422 系列面向常规剪辑(默认 422 HQ);4444 / 4444 XQ 带 alpha 通道,透明背景时只开放这两档。 -->
           <label id="lblProresProfile" hidden>ProRes 档位
-            <select id="selProresProfile" data-df-select title="ProRes 档位:422 HQ 是通用剪辑首选;档位越高体积越大">
+            <select id="selProresProfile" data-df-select title="ProRes 档位:422 HQ 是通用剪辑首选;档位越高体积越大;透明背景仅支持 4444 / 4444 XQ">
               <option value="hq">422 HQ</option>
               <option value="standard">422</option>
               <option value="lt">422 LT</option>
@@ -275,7 +275,7 @@
             </select>
           </label>
           <span class="export-hint" id="exportHint"></span>
-          <button id="btnExport" type="button" title="导出视频(含音频,使用当前背景色;透明背景自动导出 AVI)">导出视频</button>
+          <button id="btnExport" type="button" title="导出视频(含音频,使用当前背景色;透明背景可选透明 AVI 或 MOV(ProRes 4444))">导出视频</button>
           <span class="spacer"></span>
           <label>渲染器
             <select id="selRenderer" data-df-select>

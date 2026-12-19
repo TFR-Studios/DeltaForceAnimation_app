@@ -3331,23 +3331,39 @@ function setExportHint(text: string, warn: boolean): void {
 }
 
 /* 导出格式与背景联动:
- * - 勾选「透明背景」:MP4 / MOV(ProRes) 不支持透明,导出格式自动切换为 AVI;
- * - 选择 MP4 / AVI / MOV(ProRes)(未勾选透明):导出时使用当前选择的背景色;
- * - ProRes 档位下拉只在导出格式 = MOV (ProRes) 时显示。 */
+ * - 勾选「透明背景」:MP4 容器装不了 alpha,禁用 MP4 选项(当前是 MP4 时自动切到 AVI);
+ *   仍可自由选 透明 AVI(无压缩 BGRA)或 MOV(ProRes 4444 / 4444 XQ);
+ * - ProRes 档位下拉只在导出格式 = MOV (ProRes) 时显示;透明背景时 422 系列(无 alpha)禁用,
+ *   自动切到带 alpha 的 4444;
+ * - 选择 MP4 / AVI / MOV(ProRes)(未勾选透明):导出时使用当前选择的背景色。 */
+const PRORES_ALPHA_IDS = new Set(['4444', '4444xq']);
 function syncExportFormatUI() {
   const transparent = chkTransparent.checked;
-  selFormat.disabled = transparent;
-  if (transparent) {
-    selFormat.value = 'avi';
+  const mp4Opt = Array.from(selFormat.options).find((o) => o.value === 'mp4');
+  if (mp4Opt) mp4Opt.disabled = transparent;
+  if (transparent && selFormat.value === 'mp4') selFormat.value = 'avi';
+  const prores = selFormat.value === 'prores';
+  for (const opt of Array.from(selProresProfile.options)) {
+    opt.disabled = transparent && !PRORES_ALPHA_IDS.has(opt.value);
+  }
+  if (transparent && prores && !PRORES_ALPHA_IDS.has(selProresProfile.value)) {
+    selProresProfile.value = '4444';
+  }
+  if (transparent && selFormat.value === 'avi') {
     setExportHint('透明 AVI:32 位 BGRA,alpha 直通(未预乘),供 AE / PR / 达芬奇 合成;播放器不认 AVI 的 alpha,只会显示黑底', true);
+  } else if (transparent && prores) {
+    setExportHint('透明 MOV(ProRes 4444):保留 alpha(Straight,未预乘),体积很大、编码较慢;系统播放器不认 ProRes 4444 的透明,需在 FCP / PR / 达芬奇 里使用', true);
   } else if (selFormat.value === 'mp4') {
     setExportHint('MP4 将使用当前背景色导出(播放流畅,推荐)', false);
-  } else if (selFormat.value === 'prores') {
+  } else if (prores) {
     setExportHint('MOV(ProRes) 将使用当前背景色导出:苹果剪辑软件友好,体积大、编码较慢', false);
   } else {
     setExportHint('AVI 将使用当前背景色导出(H.264 编码,PotPlayer/VLC/剪映可流畅播放)', false);
   }
-  lblProresProfile.hidden = transparent || selFormat.value !== 'prores';
+  lblProresProfile.hidden = !prores;
+  selProresProfile.title = transparent
+    ? '透明背景仅支持带 alpha 的 4444 / 4444 XQ'
+    : 'ProRes 档位:422 HQ 是通用剪辑首选;档位越高体积越大';
 }
 chkTransparent.addEventListener('change', () => {
   applyBackground();
@@ -12533,7 +12549,9 @@ async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame:
  *   · ProRes 是帧内编码(intra-only),没有关键帧概念,每帧独立;
  *   · 体积按 ProRes 固定码率走(1080p30 422 HQ 约 220 Mbps),10 秒就能到数百 MB,
  *     所以体积按目标码率给上限估算,不拿 MP4 的体积口径。
- * 透明背景仍走 AVI:ProRes 4444 的 alpha 需要额外做非预乘处理,暂不在本期范围。 */
+ * 透明背景:仅 4444 / 4444 XQ 档位带 alpha —— 编码配置传 alpha:'keep',MOV 样本描述
+ * 由 mediabunny 自动写成 depth 32;合成画布透明模式每帧 clearRect 后叠图层(Straight 未预乘),
+ * 缩放分支同样先 clearRect 再 drawImage,避免半透明像素与上一帧叠加出残影。 */
 type ProResProfileId = 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq';
 /* 码率取自 Apple ProRes 白皮书 1080p29.97 的近似值;真实码率随画面复杂度浮动,仅用于估算 */
 const PRORES_PROFILES: Record<ProResProfileId, { label: string; fourcc: string; bitrate1080p30: number }> = {
@@ -12562,9 +12580,11 @@ async function exportVideoProRes(
   profileId: ProResProfileId,
   width: number, height: number,
   animFrameOf: (i: number) => number = (i) => data.ip + i,
-  opts: { lanes?: number } = {},
+  opts: { lanes?: number; transparent?: boolean } = {},
 ) {
   const profile = proresProfileOf(profileId);
+  /* 4444 系列恒带 alpha 通道(不透明导出时 alpha 全 255);422 系列不带 */
+  const hasAlpha = PRORES_ALPHA_IDS.has(profile.id);
   const videoSec = totalFrames / fr;
   onProgress(0, '正在加载 ProRes 编码器…');
   const __loadT0 = performance.now();
@@ -12584,6 +12604,7 @@ async function exportVideoProRes(
   prores.registerProResEncoder({ workers });
   renderLogAppend('CODEC', 'ProRes ' + profile.label + ' · ' + width + '×' + height + '@' + fr
     + ' · 软件编码(WASM)' + (workers ? ' · ' + workers + ' worker 并行' : ' · 单线程')
+    + (hasAlpha ? ' · 含 alpha(Straight)' : '')
     + ' · 加载 ' + Math.round(performance.now() - __loadT0) + 'ms', 'info');
 
   /* 音轨:解码 → 按视频时长截断/补静音 → 应用与预览一致的音量 → AudioBuffer(PCM 无损) */
@@ -12635,13 +12656,14 @@ async function exportVideoProRes(
     codec: 'prores',
     fullCodecString: profile.fourcc,
     bitrate,
+    ...(hasAlpha ? { alpha: 'keep' as const } : {}),
     onEncodedPacket: (packet: any) => { encodedBytes += Number(packet?.byteLength) || 0; },
   });
   output.addVideoTrack(videoSource, { frameRate: fr });
   const audioSource = audioBuffer ? new mb.AudioBufferSource({ codec: 'pcm-s16' }) : null;
   if (audioSource) output.addAudioTrack(audioSource);
   renderLogAppend('MUX', 'MOV fastStart=in-memory · ' + width + '×' + height + '@' + fr
-    + ' · ' + (audioSource ? 'ProRes + PCM 音轨' : '仅视频'), 'dim');
+    + ' · ' + (audioSource ? 'ProRes + PCM 音轨' : '仅视频') + (hasAlpha ? ' · depth 32 含 alpha' : ''), 'dim');
 
   await output.start();
   if (audioSource && audioBuffer) {
@@ -12657,7 +12679,11 @@ async function exportVideoProRes(
       const animFrame = animFrameOf(i);
       await ensureSeqDecoded(Math.round(animFrame));
       await renderFrame(animFrame);
-      if (encCtx) encCtx.drawImage(canvas, 0, 0, width, height);
+      if (encCtx) {
+        /* 先清屏再缩放:透明帧若直接 drawImage(source-over) 会与上一帧残留叠加出残影 */
+        encCtx.clearRect(0, 0, width, height);
+        encCtx.drawImage(canvas, 0, 0, width, height);
+      }
       /* 时间戳单位是秒(mediabunny 与 WebCodecs 的微秒不同);duration 用于时间轴对齐 */
       await videoSource.add(i / fr, 1 / fr);
       const done = i + 1;
@@ -14645,9 +14671,11 @@ async function exportVideo() {
   exporting = true;
   btnExport.disabled = true;
   const data = currentData;
-  // 透明背景不支持 MP4:勾选透明时无论格式选择如何,一律自动导出 AVI
+  // 透明背景:MP4 不支持 alpha(UI 已禁用,这里再兜一层);AVI 与 ProRes 4444 都保留透明通道
   const wantTransparent = chkTransparent.checked;
-  const format = wantTransparent ? 'avi' : selFormat.value;
+  const format: 'mp4' | 'avi' | 'prores' = wantTransparent && selFormat.value === 'mp4'
+    ? 'avi'
+    : selFormat.value === 'avi' ? 'avi' : selFormat.value === 'prores' ? 'prores' : 'mp4';
   const w = data.w, h = data.h;
   /* 输出帧率固定规则(不给用户选项):
    * 预览是 lottie 的「分数帧」渲染——动画自身只有 30fps 时,浏览器仍按屏幕刷新率
@@ -14664,15 +14692,29 @@ async function exportVideo() {
   const animFrameOf = (i: number) => (data.ip ?? 0) + (i * srcFps) / fr;    // 可为小数
   const withPopup = popupVisible && !!popupData;
   const popupTag = withPopup ? ' · 含弹窗' : '';
-  /* ProRes 档位在导出开始时定格(导出中途切换下拉不影响本次任务) */
-  const proresProfile = proresProfileOf(selProresProfile.value);
+  /* ProRes 档位在导出开始时定格(导出中途切换下拉不影响本次任务)。
+   * 透明背景必须是带 alpha 的 4444 / 4444 XQ:UI 已限制,这里再兜一层,
+   * 避免状态不同步时把透明画面导成无 alpha 的 422(透明区会变黑)。 */
+  const proresProfile = (() => {
+    const picked = proresProfileOf(selProresProfile.value);
+    return wantTransparent && format === 'prores' && !PRORES_ALPHA_IDS.has(picked.id)
+      ? proresProfileOf('4444')
+      : picked;
+  })();
+  /* 分辨率档位先算出来:ProRes 目标尺寸与透明体积提示都要用它 */
+  const resMode = selRes.value;
+  const reqScale = resMode === 'auto' ? baseExportScale(w, h) : Math.max(0.1, parseFloat(resMode) || 1);
+  /* ProRes 的目标尺寸与码率:按分辨率档位算(422 色度要求偶数宽高),不走 WebCodecs 方案 */
+  const proresW = format === 'prores' ? evenDim(w * reqScale) : w;
+  const proresH = format === 'prores' ? evenDim(h * reqScale) : h;
+  const proresBitrate = format === 'prores' ? proresBitrateFor(proresProfile, proresW, proresH, fr) : 0;
   // 无压缩透明 AVI 的体积 ≈ 宽 × 高 × 4 字节(BGRA)× 帧数,不含音频与封装开销
   const dibBytes = w * h * 4 * totalFrames;
   /* MP4 的编码族要等探测完才知道(H.264 优先,没有则 VP9),所以这里是 let,方案定下来再改标签。 */
   let formatLabel = (format === 'avi'
     ? (wantTransparent ? 'AVI · 无压缩透明' : 'AVI · H.264')
     : format === 'prores'
-      ? 'MOV · ProRes ' + proresProfile.label
+      ? 'MOV · ProRes ' + proresProfile.label + (wantTransparent ? ' · 透明' : '')
       : 'MP4 · H.264') + ' · ' + fr + 'fps' + (fr !== srcFps ? '(插值)' : '') + popupTag;
   /** 方案的可读编码名(日志 / 浮层标题共用)。 */
   const planCodecLabel = (p: H264Plan | null): string => {
@@ -14716,17 +14758,32 @@ async function exportVideo() {
   const rasterDeskWarn = useRaster && !IS_MOBILE
     ? rasterWhy + ':本次导出会逐帧光栅化(画面才和预览一致),比平时慢一些。'
     : undefined;
-  /* 无压缩透明 AVI 的"预计文件"= 视频帧 + 48kHz PCM 音轨 + 封装开销(dibBytes 只是内存口径,
-   * 不含音轨)。两者不能混用:一个是内存护栏,一个是给用户看的落盘体积。 */
-  const transparentEstimate = estimateExportBytes({
-    format: 'avi', transparent: true, plan: null,
-    width: w, height: h, frames: totalFrames, fps: fr,
-    hasAudio: !!findAudioAsset(),
-  });
+  /* 透明导出的"预计文件":AVI 无压缩按 dib 口径算,ProRes 4444 按目标码率算;
+   * 两者不能混用 —— 一个是内存护栏,一个是给用户看的落盘体积。 */
+  const transparentAviEstimate = wantTransparent && format === 'avi'
+    ? estimateExportBytes({
+      format: 'avi', transparent: true, plan: null,
+      width: w, height: h, frames: totalFrames, fps: fr,
+      hasAudio: !!findAudioAsset(),
+    })
+    : null;
+  const transparentProresEstimate = wantTransparent && format === 'prores'
+    ? estimateExportBytes({
+      format: 'prores', transparent: true, plan: null,
+      width: proresW, height: proresH, frames: totalFrames, fps: fr,
+      hasAudio: !!findAudioAsset(),
+      prores: { label: proresProfile.label, bitrate: proresBitrate },
+    })
+    : null;
   const warn = wantTransparent
-    ? '透明 AVI 为无压缩编码,预计文件约 ' + fmtSize(transparentEstimate ? transparentEstimate.bytes : dibBytes)
-      + ';alpha 直通(未预乘),AE / PR 里按 Straight (Unmatted) 解释。注意:系统播放器与剪映不认 AVI 的 alpha,只会显示黑底 —— 这不是导出失败。导出期间请勿关闭页面。'
-      + (useRaster ? ' 本段需逐帧光栅化(画面才和预览一致),导出时间会比平时长一些。' : '')
+    ? (format === 'prores'
+      ? '透明 MOV(ProRes ' + proresProfile.label + ')保留 alpha 通道(Straight,未预乘),预计文件约 '
+        + fmtSize(transparentProresEstimate ? transparentProresEstimate.bytes : 0)
+        + '(按目标码率上限,体积可能很大);系统播放器不认 ProRes 4444 的透明,需在 FCP / PR / 达芬奇 里使用。导出期间请勿关闭页面。'
+        + (useRaster ? ' 本段需逐帧光栅化(画面才和预览一致),导出时间会比平时长一些。' : '')
+      : '透明 AVI 为无压缩编码,预计文件约 ' + fmtSize(transparentAviEstimate ? transparentAviEstimate.bytes : dibBytes)
+        + ';alpha 直通(未预乘),AE / PR 里按 Straight (Unmatted) 解释。注意:系统播放器与剪映不认 AVI 的 alpha,只会显示黑底 —— 这不是导出失败。导出期间请勿关闭页面。'
+        + (useRaster ? ' 本段需逐帧光栅化(画面才和预览一致),导出时间会比平时长一些。' : ''))
     : (rasterMobileWarn ?? rasterDeskWarn);
   /* 导出开始是日志页里最该有的一条:远程排障时先确认"当时用的什么规格、多少帧、是否含弹窗"。
    * 完成 / 取消 / 失败由 setStatus 与 console.error 各自落一条,不在这里重复。 */
@@ -14751,8 +14808,8 @@ async function exportVideo() {
    * 这里提前拦下并说清楚怎么办,而不是让用户等几分钟后看到页面崩掉。
    * ⚠ 直接 throw 是错的:这句在下面的 try 之外,抛出会让 exporting 永远为 true、导出按钮永久禁用,
    *   之后再点导出会直接 return(看起来就是"点了没反应")。所以走与失败一致的收尾路径。 */
-  if (wantTransparent && IS_MOBILE && dibBytes > 8e8) {
-    const msg = '手机上无法导出无压缩透明 AVI:预计文件 ' + fmtSize(transparentEstimate ? transparentEstimate.bytes : dibBytes) + ',浏览器内存放不下。'
+  if (wantTransparent && format === 'avi' && IS_MOBILE && dibBytes > 8e8) {
+    const msg = '手机上无法导出无压缩透明 AVI:预计文件 ' + fmtSize(transparentAviEstimate ? transparentAviEstimate.bytes : dibBytes) + ',浏览器内存放不下。'
       + '请改用 MP4 / AVI(取消勾选「透明背景」),或在电脑上导出透明版本。';
     console.error('[导出错误]', msg);
     finishExportOverlay('error', '导出失败', msg);
@@ -14763,9 +14820,8 @@ async function exportVideo() {
   }
 
   /* 编码方案:按分辨率档位 + 本机能力选定「真正要编码的尺寸」。
-   * 这是移动端加固的核心 —— 手机编不了 4K 时自动降到它能编的尺寸,而不是直接报错。 */
-  const resMode = selRes.value;
-  const reqScale = resMode === 'auto' ? baseExportScale(w, h) : Math.max(0.1, parseFloat(resMode) || 1);
+   * 这是移动端加固的核心 —— 手机编不了 4K 时自动降到它能编的尺寸,而不是直接报错。
+   * 分辨率档位 reqScale 已在前面算好(ProRes 目标尺寸 / 透明体积提示都要用)。 */
   updateExportProgress(0, '正在探测本机编码能力…', '');
   const __probeT0 = performance.now();
   /* 探测在手机上可能要持续几秒(每一档都要真的起一次硬编码器):期间每秒写一行心跳,
@@ -14795,10 +14851,6 @@ async function exportVideo() {
   const framesOfPlan = (p: H264Plan) => Math.max(1, Math.floor(totalFrames / stepOfPlan(p)));
   const animFrameOfPlan = (p: H264Plan) => (i: number) => animFrameOf(i * stepOfPlan(p));
   const lowRes = !!plan && (plan.width !== w || plan.height !== h || plan.fps !== fr);
-  /* ProRes 的目标尺寸与码率:按分辨率档位算(422 色度要求偶数宽高),不走 WebCodecs 方案 */
-  const proresW = format === 'prores' ? evenDim(w * reqScale) : w;
-  const proresH = format === 'prores' ? evenDim(h * reqScale) : h;
-  const proresBitrate = format === 'prores' ? proresBitrateFor(proresProfile, proresW, proresH, fr) : 0;
   /* 实际输出规格(MP4/AVI 用 plan,ProRes 用目标尺寸) */
   const outW = plan ? plan.width : proresW;
   const outH = plan ? plan.height : proresH;
@@ -14896,6 +14948,7 @@ async function exportVideo() {
       : format === 'prores'
         ? 'ProRes ' + proresProfile.label + ' · ' + proresW + '×' + proresH + '@' + fr
           + ' · ' + (proresBitrate / 1e6).toFixed(0) + ' Mbps · 软件编码(WASM)'
+          + (wantTransparent ? ' · 透明(含 alpha)' : '')
         : (wantTransparent ? '透明 AVI · 不经过编码器' : '无可用编码器(H.264/VP9)· 稍后回退 · 探测 ' + __probeMs + 'ms'),
     plan || format === 'prores' ? 'info' : 'warn',
   );
@@ -14911,7 +14964,7 @@ async function exportVideo() {
   if (popupAnim) { try { popupAnim.pause(); } catch { /* ignore */ } }
   try {
     setStatus(wantTransparent
-      ? '导出中: 已选透明背景,自动导出 AVI…'
+      ? (format === 'prores' ? '导出中: 已选透明背景,正在准备透明 MOV(ProRes)…' : '导出中: 已选透明背景,自动导出 AVI…')
       : '导出中: 正在准备导出渲染器…');
     /* 屏幕常亮:手机导出期间屏幕一黑,系统就会冻结/回收标签页,导出直接「卡住不动」。
      * 申请失败(不支持或被系统拒绝)不影响导出,所以这里不 await 结果。 */
@@ -15268,11 +15321,11 @@ async function exportVideo() {
       /* MOV(ProRes):纯 WASM 编码,不依赖 WebCodecs / 系统编码器,也没有降级路径 ——
        * 编码器加载失败或内存不足会直接以可读错误抛出,由外层统一收尾。 */
       const onProRes = (p: number, detail?: string) => {
-        updateExportProgress(p, '正在导出 MOV(ProRes ' + proresProfile.label + ')', detail ?? '');
+        updateExportProgress(p, '正在导出 MOV(ProRes ' + proresProfile.label + (wantTransparent ? ' 透明' : '') + ')', detail ?? '');
         setStatus('导出 MOV(ProRes): ' + p + '%');
       };
       await exportVideoProRes(data, srcCanvas, renderFrame, totalFrames, fr, onProRes,
-        proresProfile.id, proresW, proresH, animFrameOf, { lanes: exportLanes });
+        proresProfile.id, proresW, proresH, animFrameOf, { lanes: exportLanes, transparent: wantTransparent });
     } else if (plan) {
       try {
         await exportVideoMp4(data, srcCanvas, renderFrame, framesOfPlan(plan), plan.fps, onMp4, plan, animFrameOfPlan(plan), { lanes: exportLanes });
@@ -15307,9 +15360,8 @@ async function exportVideo() {
           renderLogAppend('ENC', (plan.family === 'hevc' ? 'HEVC' : plan.family === 'vp9' ? 'VP9' : 'H.264')
             + ' 编码失败 · ' + mediaErrorText(e), 'warn');
           const lowerScale = Math.max(0.2, plan.scale * 0.7);
-          let lower = format === 'avi'
-            ? await resolveH264Plan(w, h, fr, lowerScale)
-            : await resolveVideoPlan(w, h, fr, lowerScale);
+          /* 走到这里 format 只可能是 MP4(AVI 在 aviPlan 分支里,ProRes 不走 WebCodecs) */
+          let lower = await resolveVideoPlan(w, h, fr, lowerScale);
           /* 硬件加速报错时换分辨率没用(加速器初始化失败是全局的),要换的是 hint:
            * 去掉 prefer-hardware 让 Chromium 自选软件编码器;HEVC 只有硬件路径,一并退回 H.264。 */
           if (lower && plan.hardwareAcceleration === 'prefer-hardware') {
