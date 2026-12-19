@@ -604,7 +604,7 @@
           <aside class="home-side" aria-label="继续上次的动画">
             <p class="home-side-kicker" id="homeSideKicker">从这里开始</p>
             <button type="button" class="home-recent" id="homeRecent" hidden>
-              <span class="home-recent-cover"><img id="homeRecentCover" src="" alt="" /></span>
+              <span class="home-recent-cover"><img id="homeRecentCover" alt="" /></span>
               <span class="home-recent-body">
                 <span class="home-recent-name" id="homeRecentName">—</span>
                 <span class="home-recent-meta" id="homeRecentMeta"></span>
@@ -1143,9 +1143,16 @@
         }
         window.addEventListener('error', function (ev) {
           if (!ev) return;
-          if (ev.target && ev.target.tagName === 'SCRIPT') lastReason = '入口脚本加载失败';
-          else if (ev.message) lastReason = ev.message;
-          setTimeout(function () { if (!window.__DFAE_READY__) bootShow(lastReason); }, 1200);
+          var target = ev.target;
+          var isScript = !!(target && target.tagName === 'SCRIPT');
+          /* 资源加载失败(img / link / audio 等)与「内核版本过低」无关,而且 message 为空:
+           * 以前把它也当成启动失败,首页那张空 src 的封面图就会在就绪前误弹「内核版本过低」,
+           * 等界面就绪再被摘掉 —— 用户只看到一闪而过的错误页。这里直接忽略非脚本资源错误。 */
+          if (!isScript && !ev.message) return;
+          var runtime = !isScript;
+          if (isScript) lastReason = '入口脚本加载失败';
+          else lastReason = ev.message;
+          setTimeout(function () { if (!window.__DFAE_READY__) bootShow(lastReason, runtime); }, 1200);
         }, true);
         /* 启动链里的 promise 抛错不会触发 error 事件(只会是 unhandledrejection)。
          * main.ts 的 boot() 是在 fluentReady.then 里调用的,它抛错以前没有任何人看见 ——

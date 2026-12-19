@@ -1,4 +1,4 @@
-# 三角洲行动动画编辑器 · Windows + Android
+# 三角洲行动动画编辑器 · Windows + Android + macOS
 
 把十套已经做好的游戏动画(Lottie / JSON)变成普通人也能改的东西:预览、改文字、改颜色、换图标、
 调时长,再导出成带音频的 MP4 / AVI / MOV(ProRes)。另外内置了一个**图片编辑器**:编辑应用自带的结算图 PSD,
@@ -10,10 +10,11 @@
 | **Windows**(主推) | Electron 31.7.7 / Chromium 126 | 免安装目录 **296 MB** / 便携版单文件 **~88 MB** / 安装包 **~88 MB** | 双击 **`启动应用.bat`**,或直接跑 `release\win-unpacked\三角洲行动动画编辑器.exe` |
 | **Android 手机 / 平板** | Tauri v2 / 系统 WebView | debug APK(内测包,**288 MB**) | `npm run tauri android build -- --apk`(见 [Android 端](#android-端tauri-v2)) |
 | Windows(Tauri 外壳) | Tauri v2 / WebView2 | 与 Android 同一份 Rust 外壳 | `npm run tauri build` —— **不是发布形态**,桌面请用 Electron 那套 |
+| macOS (Apple Silicon) | Electron 31.7.7 / Chromium 126 | 提供 .dmg，拖入“应用程序”即可使用 |
 
 | | |
 |---|---|
-| **运行内核** | Windows:Electron 自带的 Chromium 126(H.264 硬件编码可用);Android:系统 WebView |
+| **运行内核** | Windows:Electron 自带的 Chromium 126(H.264 硬件编码可用);Android:系统 WebView;macOS: 同 Windows |
 | **完整功能说明** | [docs/FEATURES.md](docs/FEATURES.md) —— 上游网页版 754 行功能文档存档 |
 
 > 上游网页版:在线站点 <https://df.tfr-studio.top> · 仓库 <https://github.com/TFR-Studios/DeltaForceAnimation>
@@ -156,9 +157,10 @@ adb install -r -t src-tauri\gen\android\app\build\outputs\apk\universal\debug\ap
 |---|---|
 | **Windows** | Windows 10 x64(1809 及以上)/ Windows 11;无需 Node.js(除非自己构建)、无需联网;**需要能跑图形加速的环境** —— 导出走 WebCodecs 硬件编码,远程桌面 / 部分虚拟机里可能拿不到编码器,这时会自动降级(见[常见问题](#常见问题)与 [docs/FEATURES.md](docs/FEATURES.md) 的「兼容导出」)。 |
 | **Android** | Android 7.0(API 24)及以上,`arm64-v8a`(现在的 APK 只打了这一个 ABI)。真机上 H.264 硬编可用;模拟器往往没有硬编,会退到兼容录制。 |
+| **macOS** | 需求 Apple Silicon 系列芯片。Gatekeeper 可能因无公证拦截本软件，并阻止硬件加速的使用。 |
 
-> **首次运行可能遇到 SmartScreen**:产物没有代码签名证书,Windows 会提示"已保护你的电脑" → 点「更多信息」→「仍要运行」。
-> 想避免这条提示只能用受信任的证书给 exe 签名(见[已知边界](#已知边界))。
+> **首次运行可能遇到 SmartScreen 或 Gatekeeper**:产物没有代码签名证书,Windows 会提示"已保护你的电脑" → 点「更多信息」→「仍要运行」、macOS 会说“未打开” → 系统设置「隐私与安全性」里的「仍要执行」
+> 想避免这条提示只能用受信任的证书给 exe 签名、使用 Apple Developer 公证证书进行公证。(见[已知边界](#已知边界))。
 
 ---
 
@@ -173,7 +175,7 @@ adb install -r -t src-tauri\gen\android\app\build\outputs\apk\universal\debug\ap
 | **系统原生"另存为"** | 想在每次导出时自己挑位置,就在「下载列表」面板里勾上「每次询问保存位置」—— 那时弹的是 Windows 保存对话框(默认落到下载文件夹、预填文件名、按格式过滤)。默认不勾,见下一条。 |
 | **下载列表 + 下载历史** | 顶栏「下载列表」按钮:每次导出的视频自动落进**系统「下载」文件夹 → `三角洲行动动画编辑器\`**,不再弹框;文件名是「动画名 + 时间戳」,重名自动加 `(1)(2)`。列表里可搜索、资源管理器定位(文件夹图标)、移除记录;**两个动作都是矢量图标按钮**(悬停有文字提示),行首是文件类型图标。改名与播放不放在列表里:文件名已经是「动画名 + 时间戳」,要改要播直接在资源管理器里更顺手,列表里少两个按钮,名字列就能多显示十几个字。导出浮层里会同步显示"这次下载的文件"与进度,导出成功后自动打开下载列表并把新记录高亮。**历史清单存在 `%APPDATA%` 下、产物存在下载文件夹里,所以删掉软件、把软件搬到别的盘、甚至重装之后,历史与视频都还在**(详见[下载列表与下载历史](#下载列表与下载历史))。 |
 | **日志页 + 本地日志文件** | 侧边导航轨的「日志」自动汇总启动 / 加载 / 导出 / 更新 / 异常,可按类型筛选、搜索、跟随最新,复制或下载成带毫秒时间戳的文本;桌面版把日志按 JSONL 写进 `%APPDATA%\delta-force-animation-editor-desktop\logs\dfae.log`(超过 2MB 轮转为 `dfae.1.log`),可一键打开日志文件夹或清空(网页 / 手机端只保留本次会话)。页头可切换「用户日志 / 开发者日志」:开发者视图是内嵌终端 + CLI(help / level / filter / copy / save 等),控制区用中文、日志行保持原生英文,采集 console / fetch / 异常 / 状态栏 / 页面切换的原始流,只保存在当前会话内存、不落盘。 |
-| **导出完成有系统通知** | 存完发一条 Windows 通知,**点通知直接在资源管理器里定位到文件**。 |
+| **导出完成有系统通知** | 存完发一条通知,**点通知直接在资源管理器里定位到文件**。 |
 | **窗口大小记忆** | 下次打开还是上次的位置和尺寸(含是否最大化),记在 `%APPDATA%\三角洲行动动画编辑器\window-state.json`。 |
 | **单实例** | 重复双击只把已有窗口拿到前台,不会开出第二个应用。 |
 | **启动第一屏只有两处图形** | 不做"Electron 启动后再弹一个自己的悬浮窗":Electron 一起来、窗口第一帧画出来,屏幕上直接就是编辑器自带的加载层(`#app-loading`:终端式日志 + 22 格方块进度条),那才是真正的加载反馈。唯一在它之前出现的是**便携版解包期的一张静态图**(`build/splash.bmp`)—— 它由 NSIS 解包器显示,和应用加载层同一套配色/字体/方块条,所以两屏接得上;那张图没有动画、也没有任务栏按钮(工具窗口),这是 NSIS 解包的固有限制,想避开就用安装包或免安装版。 |
