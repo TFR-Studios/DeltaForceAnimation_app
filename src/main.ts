@@ -11460,10 +11460,17 @@ const TRIAL_ENCODE_FRAMES = 15;
 async function trialEncode(cfg: any): Promise<number | null> {
   if (!WebVideoEncoder || !WebVideoFrame) return null;
   let enc: any = null;
+  /* 关键:VideoToolbox 初始化失败是【异步 error 回调】报的(实测 configure 成功、喂到第 13 帧才报
+   * Failed to initialize video encode accelerator),flush() 未必 reject。若不记录这个回调,
+   * 试编会误判成功 —— 这正是首轮修复仍掉到兼容录制的原因。 */
+  let encodeFailed = false;
   const t0 = performance.now();
   const frames: any[] = [];
   try {
-    enc = new WebVideoEncoder({ output: (c: any) => { try { c.close?.(); } catch { /* 忽略 */ } }, error: () => {} });
+    enc = new WebVideoEncoder({
+      output: (c: any) => { try { c.close?.(); } catch { /* 忽略 */ } },
+      error: () => { encodeFailed = true; },
+    });
     /* 试编统一用 64×64,与 configure 的尺寸必须一致(帧尺寸不匹配 encode 会直接抛错)。
      * 取 64 而非 16:部分 HEVC 硬编码器对极小尺寸有下限要求。码率与帧率沿用真实配置,
      * 只把分辨率换掉 —— 测的是编码器的启动/固定开销。 */
@@ -11477,7 +11484,9 @@ async function trialEncode(cfg: any): Promise<number | null> {
       enc.encode(vf, { keyFrame: i === 0 });
     }
     const done = await raceTimeout(Promise.resolve(enc.flush()).then(() => true).catch(() => false), ENCODER_PROBE_TIMEOUT_MS);
-    return done === true ? Math.round(performance.now() - t0) : null;
+    /* flush 兑现后让出一个微任务,给可能滞后的 error 回调落地的机会。 */
+    await Promise.resolve();
+    return done === true && !encodeFailed ? Math.round(performance.now() - t0) : null;
   } catch { return null; }
   finally {
     for (const f of frames) { try { f.close(); } catch { /* 忽略 */ } }
@@ -11554,7 +11563,7 @@ async function resolveH264Plan(w: number, h: number, fps: number, reqScale = 1):
   let probes = 0;
   /* 两遍:第一遍带 prefer-hardware(Apple Silicon 上 = VideoToolbox),全失败再按原样无 hint 试一遍。
    * 保留第二遍是硬要求 —— 精简版/关硬件的构建上 prefer-hardware 会一路 false,没有保底就 entirely 出不了片。 */
-  for (const hint of ['prefer-hardware', undefined] as (HardwareHint | undefined)[]) {
+  hardwarePass: for (const hint of ['prefer-hardware', undefined] as (HardwareHint | undefined)[]) {
     const tried = new Set<string>();
     for (const scale of (ladder.length ? ladder : [1])) {
       const cw = evenDim(w * scale), ch = evenDim(h * scale);
@@ -11577,7 +11586,22 @@ async function resolveH264Plan(w: number, h: number, fps: number, reqScale = 1):
             const cfg = { codec, width: cw, height: ch, bitrate, framerate: f, ...(hint ? { hardwareAcceleration: hint } : {}) };
             const ok = await probeVideoConfig(cfg);
             if (ok === TIMED_OUT) return null; // 探测器不响应:直接改走兼容路径,别再一轮轮试
-            if (ok) return { codec, family: 'avc', width: cw, height: ch, fps: f, scale: cw / w, bitrate, hardwareAcceleration: hint };
+            if (ok) {
+              if (hint === 'prefer-hardware') {
+                /* isConfigSupported 只答「配置合法」,不保证 VideoToolbox 加速器真能起来。
+                 * macOS 实测:configure 成功、喂第一帧才报 Failed to initialize video encode
+                 * accelerator,1080p 与 540p 都一样 —— 这是全局性失败,换 codec/level/分辨率
+                 * 都救不回来。这里跑一次 15 帧限时试编提前捕到它,整遍硬件方案作废,
+                 * 直接退到 no-preference 让 Chromium 自选软件编码器(否则整段导出掉到兼容录制)。 */
+                const trialMs = await trialEncode(cfg);
+                if (trialMs === null) {
+                  renderLogAppend('CODEC', '硬件加速试编失败(加速器不可用)· 改用软件编码', 'info');
+                  continue hardwarePass;
+                }
+                return { codec, family: 'avc', width: cw, height: ch, fps: f, scale: cw / w, bitrate, hardwareAcceleration: hint, probeEncodeMs: trialMs };
+              }
+              return { codec, family: 'avc', width: cw, height: ch, fps: f, scale: cw / w, bitrate, hardwareAcceleration: hint };
+            }
           }
         }
       }
@@ -15062,9 +15086,15 @@ async function exportVideo() {
           renderLogAppend('ENC', (plan.family === 'hevc' ? 'HEVC' : plan.family === 'vp9' ? 'VP9' : 'H.264')
             + ' 编码失败 · ' + mediaErrorText(e), 'warn');
           const lowerScale = Math.max(0.2, plan.scale * 0.7);
-          const lower = format === 'avi'
+          let lower = format === 'avi'
             ? await resolveH264Plan(w, h, fr, lowerScale)
             : await resolveVideoPlan(w, h, fr, lowerScale);
+          /* 硬件加速报错时换分辨率没用(加速器初始化失败是全局的),要换的是 hint:
+           * 去掉 prefer-hardware 让 Chromium 自选软件编码器;HEVC 只有硬件路径,一并退回 H.264。 */
+          if (lower && plan.hardwareAcceleration === 'prefer-hardware') {
+            if (lower.family === 'hevc') lower = await resolveH264Plan(w, h, fr, lowerScale);
+            if (lower) lower = { ...lower, hardwareAcceleration: undefined, probeEncodeMs: undefined };
+          }
           let recovered = false;
           if (lower && (lower.width < plan.width || lower.height < plan.height)) {
             updateExportProgress(0, '编码器拒绝了 ' + plan.width + '×' + plan.height + ',正在按 ' + lower.width + '×' + lower.height + ' 重试…', mediaErrorText(e));
