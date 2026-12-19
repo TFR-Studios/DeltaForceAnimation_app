@@ -86,6 +86,10 @@
     "mac": {
       "icon": "build/icon.icns",
       "identity": "-",
+      "hardenedRuntime": true,
+      "sign": "./electron/sign-mac.cjs",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "target": [
         {
           "target": "dmg",
