@@ -351,59 +351,85 @@ function saveWindowState(win) {
  * 3. 菜单 / 下载 / 说明
  * ------------------------------------------------------------------------- */
 function buildMenu(win, origin) {
-  const template = [
-    {
-      label: '文件',
-      submenu: [
-        { label: '打开导出文件夹', click: () => shell.openPath(downloads ? downloads.dir() : app.getPath('downloads')) },
-        { label: '打开应用数据目录', click: () => shell.openPath(app.getPath('userData')) },
-        { type: 'separator' },
-        { role: 'quit', label: '退出' },
-      ],
-    },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'reload', label: '重新加载' },
-        { role: 'forceReload', label: '强制重新加载' },
-        {
-          label: '开发者工具',
-          accelerator: 'F12',
-          click: () => win.webContents.toggleDevTools(),
-        },
-        { type: 'separator' },
-        { role: 'resetZoom', label: '实际大小' },
-        { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '全屏' },
-      ],
-    },
-    {
-      label: '帮助',
-      submenu: [
-        {
-          label: '在线站点',
-          click: () => shell.openExternal('https://df.tfr-studio.top'),
-        },
-        {
-          label: '关于',
-          click: () => dialog.showMessageBox(win, {
-            type: 'info',
-            title: '关于',
-            message: '三角洲行动动画编辑器',
-            detail: [
-              `桌面版 ${app.getVersion()}`,
-              `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
-              '',
-              '动画素材版权归原游戏所有,编辑器代码以 GPL-3.0 开源。',
-            ].join('\n'),
-            buttons: ['好'],
-          }),
-        },
-      ],
-    },
-  ];
+  const isMac = process.platform === 'darwin';
+
+  /* 「关于」在 Windows 归帮助菜单、在 macOS 归应用菜单(Apple 菜单),两处共用同一实现。 */
+  const aboutItem = {
+    label: '关于三角洲行动动画编辑器',
+    click: () => dialog.showMessageBox(win, {
+      type: 'info',
+      title: '关于',
+      message: '三角洲行动动画编辑器',
+      detail: [
+        `桌面版 ${app.getVersion()}`,
+        `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
+        '',
+        '动画素材版权归原游戏所有,编辑器代码以 GPL-3.0 开源。',
+      ].join('\n'),
+      buttons: ['好'],
+    }),
+  };
+
+  const fileMenu = {
+    label: '文件',
+    submenu: [
+      { label: '打开导出文件夹', click: () => shell.openPath(downloads ? downloads.dir() : app.getPath('downloads')) },
+      { label: '打开应用数据目录', click: () => shell.openPath(app.getPath('userData')) },
+      /* macOS 的「退出」按 HIG 放应用菜单,不放文件菜单;Windows 保持原样。 */
+      ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit', label: '退出' }]),
+    ],
+  };
+
+  const viewMenu = {
+    label: '视图',
+    submenu: [
+      { role: 'reload', label: '重新加载' },
+      { role: 'forceReload', label: '强制重新加载' },
+      {
+        label: '开发者工具',
+        /* F12 在 macOS 常被系统 / 其它应用占用,补一条 Cmd+Alt+I(Chromium 惯例)。
+         * Windows 保留 F12 单键。 */
+        accelerator: isMac ? 'Cmd+Alt+I' : 'F12',
+        click: () => win.webContents.toggleDevTools(),
+      },
+      { type: 'separator' },
+      { role: 'resetZoom', label: '实际大小' },
+      { role: 'zoomIn', label: '放大' },
+      { role: 'zoomOut', label: '缩小' },
+      { type: 'separator' },
+      { role: 'togglefullscreen', label: '全屏' },
+    ],
+  };
+
+  const helpMenu = {
+    label: '帮助',
+    submenu: [
+      { label: '在线站点', click: () => shell.openExternal('https://df.tfr-studio.top') },
+      /* macOS 上「关于」已在应用菜单,帮助里不再重复。 */
+      ...(isMac ? [] : [aboutItem]),
+    ],
+  };
+
+  /* macOS 应用菜单(第一项,系统显示为应用名):关于 / 隐藏 / 服务 / 退出。
+   * 用 role 让系统接管标准行为与本地化快捷键,不要自己写 click。 */
+  const appMenu = {
+    label: app.getName(),
+    submenu: [
+      aboutItem,
+      { type: 'separator' },
+      { role: 'hide', label: '隐藏应用' },
+      { role: 'hideOthers', label: '隐藏其它窗口' },
+      { role: 'unhide', label: '显示全部' },
+      { type: 'separator' },
+      { role: 'services', label: '服务', submenu: [] },
+      { type: 'separator' },
+      { role: 'quit', label: '退出' },
+    ],
+  };
+
+  const template = isMac
+    ? [appMenu, fileMenu, viewMenu, helpMenu]
+    : [fileMenu, viewMenu, helpMenu];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 

@@ -89,7 +89,8 @@ type FluentToggleLike = HTMLElement & {
  *  在按钮上标 data-df-toggle —— 由调用方显式声明,而不是"是 .theme-switch 的子元素"
  *  这类隐式判据:隐式判据会让升级结果跟着 CSS 类名变,很难排查。
  *
- *  三种按钮保持原生:data-df-native 标记的(如画廊里"整张卡片就是点击面"的 .ap-card-pick)、
+ *  三种按钮保持原生:data-df-native 标记的(如画廊里"整张卡片就是点击面"的 .ap-card-pick、
+ *  以及自绘下拉的 .df-select-btn —— 它的 click 监听绑在原生元素上,被替换就失效)、
  *  已经在 <fluent-*> 里的、以及标签名没被注册的(极旧内核)。 */
 export function upgradeButtons(root: ParentNode = document): void {
   if (!FLUENT_STATES_OK) return; // 旧内核:保持原生按钮(见文件上方门槛注释)
@@ -186,6 +187,12 @@ function buildDfSelect(sel: HTMLSelectElement): void {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'df-select-btn';
+  /* 必须保持原生 button:本函数下面给 btn 绑的 click/keydown 监听挂在原生元素上,
+   * 而 main.ts 的 fluentReady.then(upgradeButtons) 晚于本模块顶层的 upgradeSelects()
+   * 执行 —— 它会把所有 button:not([data-df-native]) 换成 <fluent-button>,复制属性与
+   * 子节点却丢掉事件监听。结果就是"下拉框长得正常、点开没反应"(实测 6 个下拉全中)。
+   * 打上这个标记让 upgradeButtons 跳过它,监听才留得住。 */
+  btn.setAttribute('data-df-native', '');
   btn.setAttribute('aria-haspopup', 'listbox');
   btn.setAttribute('aria-expanded', 'false');
   const label = document.createElement('span');

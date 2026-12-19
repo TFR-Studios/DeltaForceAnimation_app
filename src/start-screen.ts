@@ -175,7 +175,15 @@ export function initAppShell(hooks: AppShellHooks): AppShellApi {
    * 用户看见的是哪套 UI,版本渠道就写哪一套;平台判定同样手机优先 ——
    * 它决定更新检查去挑 APK 还是 Setup.exe,判错就会把 Windows 安装包塞到手机上。 */
   const desktopClient = hooks.isDesktopApp && !hooks.isMobile;
-  const platform: Platform = hooks.isMobile ? 'android' : desktopClient ? 'windows' : 'web';
+  /* 桌面端按真实平台分流:macOS 要挑 .dmg,Windows 才挑 Setup.exe。
+   * 以前这里一律写 'windows',结果 Mac 用户点「下载更新」拿到的是 exe —— 见 update-check 的
+   * pickAsset。platform 来自 preload 暴露的 window.dfaeDesktop.platform(darwin / win32);
+   * 桥缺失或是不认识的值时退回 windows,保持旧行为不倒退。 */
+  const desktopPlatform = desktopClient && hooks.desktop && typeof (hooks.desktop as any).platform === 'string'
+    ? String((hooks.desktop as any).platform) : '';
+  const platform: Platform = hooks.isMobile ? 'android'
+    : desktopClient ? (desktopPlatform === 'darwin' ? 'macos' : 'windows')
+    : 'web';
   const channel = hooks.isMobile ? '手机版' : desktopClient ? '桌面版' : '网页版';
 
   let currentVersion = hooks.version;

@@ -90,6 +90,13 @@ function getBridge(): DfaeWindowBridge | null {
   return bridge;
 }
 
+/** macOS 桌面壳:preload 在 darwin 上刻意不暴露 dfaeWindow(系统红绿灯自己画),
+ *  但 dfaeDesktop 始终在,且带 platform。用它区分"桌面壳里的 Mac"与"浏览器"。 */
+function isMacDesktop(): boolean {
+  const d = (window as any).dfaeDesktop;
+  return !!(d && d.isDesktop === true && d.platform === 'darwin');
+}
+
 /** 建一枚窗口按钮。文案同时进 aria-label 与 title:图标本身对读屏没有意义。 */
 function makeButton(cls: string, label: string, icon: string): HTMLButtonElement {
   const btn = document.createElement('button');
@@ -114,7 +121,11 @@ function isDragSurface(target: EventTarget | null): boolean {
 export function initWindowFrame(): void {
   if (initialized) return;
   const bridge = getBridge();
-  if (!bridge) return;                                              // 浏览器:没有桌面窗口
+  if (!bridge) {
+    /* macOS 没有 dfaeWindow(红绿灯由系统画),但仍需要顶栏拖动区与红绿灯让位。 */
+    if (isMacDesktop()) initMacFrame();
+    return;                                                          // 浏览器:没有桌面窗口
+  }
   if (document.documentElement.dataset.ui === 'mobile') return;      // 手机端另一套外壳
   if (!document.body) return;
 
@@ -271,6 +282,48 @@ export function initWindowFrame(): void {
     dragBar.remove();
     delete document.documentElement.dataset.windowFrame;
     delete document.documentElement.dataset.windowNativeControls;
+    initialized = false;
+  };
+}
+
+/**
+ * macOS 桌面窗口适配(hiddenInset,见 electron/main.cjs 的 WINDOW_CHROME)。
+ *
+ * 这一支只做两件事,和 Windows 的自绘按钮体系完全分开:
+ *   1) 顶栏左侧让出红绿灯的宽度 —— macOS 把红绿灯画在内容区左上角,不让位就会压住
+ *      .brand 的 logo(用户报的"logo 和红绿灯重叠");
+ *   2) 顶栏空白区作为拖动区 —— hiddenInset 下顶栏不属于系统标题栏,不设 drag 就拖不动窗口。
+ * 红绿灯由系统绘制与命中,这里不画任何按钮、不接管任何窗口动作;因此不需要 dfaeWindow 桥。
+ * 浏览器 / 手机不命中:浏览器没有 dfaeDesktop 桥,手机在这一支同样早退(另见 Windows 分支的
+ * MutationObserver —— 这里也挂一个,确保运行期切成 mobile 时整套让位就地卸掉)。
+ */
+function initMacFrame(): void {
+  if (initialized) return;
+  if (document.documentElement.dataset.ui === 'mobile') return;
+  if (!document.body) return;
+
+  initialized = true;
+  document.documentElement.dataset.windowFrame = 'on';   // 复用窗框层的拖动区/no-drag 规则
+  document.documentElement.dataset.macFrame = 'on';       // macOS 专属:左侧红绿灯让位(样式见 CSS)
+
+  /* 拖动层:铺在顶栏里、在内容之下。红绿灯那 78px 不铺(交给系统命中),
+   * 其余空白可拖;顶栏里的按钮/开关由 CSS 的 no-drag 名单保住点击。 */
+  const dragBar = document.createElement('div');
+  dragBar.className = 'wf-drag';
+  dragBar.setAttribute('aria-hidden', 'true');
+  const header = document.querySelector<HTMLElement>('.topbar');
+  if (header) header.prepend(dragBar);
+
+  const uiObserver = new MutationObserver(() => {
+    if (document.documentElement.dataset.ui === 'mobile') teardown?.();
+  });
+  uiObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-ui'] });
+
+  teardown = () => {
+    uiObserver.disconnect();
+    dragBar.remove();
+    delete document.documentElement.dataset.windowFrame;
+    delete document.documentElement.dataset.macFrame;
     initialized = false;
   };
 }

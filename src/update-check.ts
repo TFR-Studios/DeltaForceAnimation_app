@@ -180,16 +180,25 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-export type Platform = 'windows' | 'android' | 'web';
+export type Platform = 'windows' | 'macos' | 'android' | 'web';
 
 /** 从附件里挑一个"这个平台该下哪个"。
  *  Windows:安装版 Setup > 便携版 Portable > 免安装 zip > 其它 exe;
+ *  macOS:arm64 dmg > 其它 dmg > zip;
  *  Android:apk;
  *  web:不提供直接下载(网页版没有安装包,给发行版页面)。 */
 export function pickAsset(assets: ReleaseAsset[], platform: Platform): ReleaseAsset | null {
   const rank = (name: string): number => {
     const n = name.toLowerCase();
     if (platform === 'android') return n.endsWith('.apk') ? 10 : 0;
+    if (platform === 'macos') {
+      /* 本项目只发 arm64;优先带 arm64 的 dmg,其次任意 dmg,再退到 zip。
+       * 绝不返回 exe/apk —— 以前 Mac 用户被指向 Windows exe 就是这里没分支。 */
+      if (n.endsWith('.dmg') && n.includes('arm64')) return 40;
+      if (n.endsWith('.dmg')) return 30;
+      if (n.endsWith('.zip') && !n.includes('win-unpacked')) return 10;
+      return 0;
+    }
     if (platform === 'windows') {
       if (n.includes('setup') && n.endsWith('.exe')) return 40;
       if (n.includes('portable') && n.endsWith('.exe')) return 30;
