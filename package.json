@@ -93,7 +93,9 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         }
       ],
       "artifactName": "DeltaForceAnimationEditor-${version}-arm64.${ext}"
@@ -128,6 +130,8 @@
     "@fluentui/web-components": "^3.1.3",
     "ag-psd": "^34.2.2",
     "koffi": "^3.3.7",
+    "mediabunny": "^1.66.8",
+    "prores-wasm-encoder": "^1.0.3",
     "texture2ddecoder-wasm": "^1.2.6"
   }
 }

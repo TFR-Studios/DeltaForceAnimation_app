@@ -182,6 +182,7 @@ const MIME = {
   '.m4a': 'audio/mp4',
   '.mp4': 'video/mp4',
   '.avi': 'video/x-msvideo',
+  '.mov': 'video/quicktime',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -468,7 +469,9 @@ function installDownloadHandler(getWin) {
           defaultPath: path.join(downloads ? downloads.dir() : app.getPath('downloads'), filename),
           filters: ext === '.avi'
             ? [{ name: 'AVI 视频', extensions: ['avi'] }, { name: '所有文件', extensions: ['*'] }]
-            : [{ name: 'MP4 视频', extensions: ['mp4'] }, { name: '所有文件', extensions: ['*'] }],
+            : ext === '.mov'
+              ? [{ name: 'QuickTime 影片 (MOV)', extensions: ['mov'] }, { name: '所有文件', extensions: ['*'] }]
+              : [{ name: 'MP4 视频', extensions: ['mp4'] }, { name: '所有文件', extensions: ['*'] }],
         });
       }
     }

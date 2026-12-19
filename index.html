@@ -248,6 +248,19 @@
             <select id="selFormat" data-df-select title="导出格式:使用当前背景色;勾选透明背景时自动导出 AVI">
               <option value="mp4">MP4</option>
               <option value="avi">AVI</option>
+              <option value="prores">MOV (ProRes)</option>
+            </select>
+          </label>
+          <!-- ProRes 档位:只在导出格式选 MOV (ProRes) 时显示(见 main.ts 的 syncExportFormatUI)。
+               422 系列面向常规剪辑(默认 422 HQ);4444 / 4444 XQ 面向最高画质与后续透明扩展。 -->
+          <label id="lblProresProfile" hidden>ProRes 档位
+            <select id="selProresProfile" data-df-select title="ProRes 档位:422 HQ 是通用剪辑首选;档位越高体积越大">
+              <option value="hq">422 HQ</option>
+              <option value="standard">422</option>
+              <option value="lt">422 LT</option>
+              <option value="proxy">422 Proxy</option>
+              <option value="4444">4444</option>
+              <option value="4444xq">4444 XQ</option>
             </select>
           </label>
           <!-- 导出分辨率:「自动」= 桌面按原始分辨率、移动端按 1080p 级;

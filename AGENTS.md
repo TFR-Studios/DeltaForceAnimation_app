@@ -1,7 +1,7 @@
 # 三角洲行动动画编辑器
 
 ## Project
-- 纯静态前端(Vite 7 + TypeScript 5.8 + lottie-web,无后端、无框架),把 10 套游戏 Lottie 动画变成可改文案 / 颜色族 / 图标 / 时长 / 不透明度并导出 MP4 或透明 AVI 的工具。
+- 纯静态前端(Vite 7 + TypeScript 5.8 + lottie-web,无后端、无框架),把 10 套游戏 Lottie 动画变成可改文案 / 颜色族 / 图标 / 时长 / 不透明度并导出 MP4、透明 AVI 或 MOV(ProRes) 的工具。
 - 同一份产物里还有第二个编辑器「图片编辑器」,顶部两个页签:①**结算图**——编辑应用内置的结算图 PSD(pictures/settlement),改文字图层的内容 / 颜色 / 透明度,从 190 张名片素材里选一张,支持等比 / 自由 / 四角透视三种缩放方式;②**干员名片**——编辑 pictures/card/card.psd,换背景、三个徽章、称号底图与图标、正常/副标题两组文案状态、文字图层。两者都只导出 PNG(桌面与手机壳按平台落盘)。
 - 同一份 `dist/` 套两层壳:Windows 用 Electron 31.7.7(主推发布形态),Android 用 Tauri v2 + 系统 WebView;平台差异只在编译期 cfg、`src/mobile.ts` 与落盘路径。
 - 版本真源是 `package.json`,但发版时 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 三处必须一致,且 tag `vX.Y.Z` 必须等于它(`scripts/check-version.mjs`,由 `构建应用.bat` 在本地当闸门跑)。

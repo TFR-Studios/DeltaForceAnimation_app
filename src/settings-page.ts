@@ -508,6 +508,7 @@ function createPage(host: HTMLElement): PageController {
     options: [
       { value: 'mp4', label: 'MP4', hint: '通用播放器都能播,带音轨' },
       { value: 'avi', label: 'AVI', hint: '勾了透明背景就用它,能保住透明通道' },
+      { value: 'prores', label: 'ProRes', hint: 'MOV 容器 · 苹果剪辑友好,422 HQ 高码率' },
     ],
     onPick: (value) => saveSettings({ exportFormat: value }),
   });
