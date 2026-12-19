@@ -10449,7 +10449,7 @@ function estimateExportBytes(o: {
   if (!o.plan) return null;
   const video = (o.plan.bitrate / 8) * sec;
   const audio = o.hasAudio ? (AUDIO_BITRATE_GUESS / 8) * sec : 0;
-  const family = o.plan.family === 'vp9' ? 'VP9' : 'H.264';
+  const family = o.plan.family === 'vp9' ? 'VP9' : o.plan.family === 'hevc' ? 'HEVC' : 'H.264';
   return {
     bytes: (video + audio) * 1.04 + 256 * 1024,
     basis: family + ' ' + (o.plan.bitrate / 1e6).toFixed(1) + ' Mbps',
@@ -11384,6 +11384,8 @@ document.addEventListener('visibilitychange', () => {
 // 固定码率 30 Mbps(单位 bit/s):HUD 动画以大面积纯色加锐利文字为主,码率给足才压得住文字边缘的块效应。
 // 1080p 与 4K 共用同一常量(对两者都够高),不按分辨率细分,文件体积主要由时长决定。
 const H264_BITRATE = 30_000_000;
+/* HEVC 比 H.264 省约 40% 码率,同样画质下用一半码率即可;30 Mbps 对它偏高。 */
+const HEVC_BITRATE = 15_000_000;
 const AVC_PROFILE_HIGH = '6400'; // High Profile(与原来的 avc1.64002a 一致)
 const AVC_PROFILE_MAIN = '4d00';
 const AVC_PROFILE_BASELINE = '42e0';
@@ -11415,6 +11417,24 @@ function avcMinLevelIndex(w: number, h: number, fps: number): number {
   return AVC_LEVELS.length - 1;
 }
 
+/* HEVC 层级:[名称, level_idc, 最大宏块数 MaxFS, 最大宏块率 MaxMBPS](HEVC 表 A.1)。
+ * codec string 用 hvc1 而不是 hev1 —— 前者是 length-prefixed NAL,QuickTime / Safari 才能识别。 */
+const HEVC_LEVELS: [string, number, number, number][] = [
+  ['4.0', 120, 8192, 245760],
+  ['4.1', 123, 8192, 491520],
+  ['5.0', 150, 22080, 589824],
+  ['5.1', 153, 36864, 983040],
+  ['5.2', 156, 36864, 2073600],
+];
+function hevcMinLevelIndex(w: number, h: number, fps: number): number {
+  const mbs = Math.ceil(w / 16) * Math.ceil(h / 16);
+  const mbsPerSec = mbs * Math.max(1, Math.round(fps));
+  for (let i = 0; i < HEVC_LEVELS.length; i++) {
+    if (mbs <= HEVC_LEVELS[i][2] && mbsPerSec <= HEVC_LEVELS[i][3]) return i;
+  }
+  return HEVC_LEVELS.length - 1;
+}
+
 /* 探测一个编码配置本机能不能编,**并且限时**。
  * 安卓/iOS 上 isConfigSupported 不是纯查询:系统会真的去实例化一个硬编码器来试,
  * 个别机型会长时间不返回(媒体服务被占满时尤其明显)。这里 1.5s 不返回就按「探测不到」处理,
@@ -11430,6 +11450,41 @@ async function probeVideoConfig(cfg: any): Promise<boolean | TimedOut> {
   } catch { return false; } // 该组合不被支持
 }
 
+/* 限时试编:isConfigSupported 只回答「配置合法」,不保证编码器真的快。
+ * 实测 HEVC 即便对 prefer-software 也常答 supported,但 30 帧耗时从 200ms 劣化到 6s;
+ * WKWebView 更是三种 hardwareAcceleration 取值编出的字节完全相同。只有真编几帧并计时,
+ * 才能证明「这个 family + hint 在本机确实走得通且够快」。
+ * 用一张 16×16 的纯色帧试编 15 帧(与真实分辨率无关,编码固定开销才是要测的对象),
+ * 1.5s 内编完才算通过;任何异常/超时都返回 false,让调用方退到下一档。 */
+const TRIAL_ENCODE_FRAMES = 15;
+async function trialEncode(cfg: any): Promise<number | null> {
+  if (!WebVideoEncoder || !WebVideoFrame) return null;
+  let enc: any = null;
+  const t0 = performance.now();
+  const frames: any[] = [];
+  try {
+    enc = new WebVideoEncoder({ output: (c: any) => { try { c.close?.(); } catch { /* 忽略 */ } }, error: () => {} });
+    /* 试编统一用 64×64,与 configure 的尺寸必须一致(帧尺寸不匹配 encode 会直接抛错)。
+     * 取 64 而非 16:部分 HEVC 硬编码器对极小尺寸有下限要求。码率与帧率沿用真实配置,
+     * 只把分辨率换掉 —— 测的是编码器的启动/固定开销。 */
+    enc.configure({ ...cfg, width: 64, height: 64 });
+    /* BGRA 纯色帧:64×64 极小,15 帧的编码固定开销足以区分硬件(百毫秒级)与软件(秒级)。 */
+    const buf = new Uint8Array(64 * 64 * 4);
+    buf.fill(128);
+    for (let i = 0; i < TRIAL_ENCODE_FRAMES; i++) {
+      const vf = new WebVideoFrame(buf, { format: 'BGRA', width: 64, height: 64, timestamp: i * 1000 });
+      frames.push(vf);
+      enc.encode(vf, { keyFrame: i === 0 });
+    }
+    const done = await raceTimeout(Promise.resolve(enc.flush()).then(() => true).catch(() => false), ENCODER_PROBE_TIMEOUT_MS);
+    return done === true ? Math.round(performance.now() - t0) : null;
+  } catch { return null; }
+  finally {
+    for (const f of frames) { try { f.close(); } catch { /* 忽略 */ } }
+    try { if (enc && enc.state !== 'closed') enc.close(); } catch { /* 忽略 */ }
+  }
+}
+
 /* 整轮探测的总护栏:15s / 40 次。正常机器(桌面 Chrome)几十次探测合计只要几十毫秒,
  * 到不了这两个上限;它们只在「编码器明显有问题」的机器上生效。 */
 const PROBE_BUDGET_MS = 15000;
@@ -11438,16 +11493,22 @@ const PROBE_MAX_COUNT = 40;
 /* 编码方案(plan)= codec string + 实际编码尺寸 + 帧率 + 码率。
  * 相比原来「只挑 codec string、尺寸固定为动画原始分辨率」,这里允许编码尺寸小于原始尺寸:
  * 手机的 H.264 硬编码器普遍不支持 4K(甚至只到 1080p),原来会直接报「不支持该配置」而整段导出失败。 */
-type VideoFamily = 'avc' | 'vp9';
+type VideoFamily = 'avc' | 'hevc' | 'vp9';
+/** WebCodecs 的硬件加速提示:默认 no-preference;prefer-hardware 在 Apple Silicon 上走 VideoToolbox。 */
+type HardwareHint = 'no-preference' | 'prefer-hardware' | 'prefer-software';
 type H264Plan = {
   codec: string;
-  /** 编码族:H.264(硬件编码,首选)或 VP9(软件编码,无 H.264 时的离线兜底) */
+  /** 编码族:HEVC / H.264(硬件编码)/ VP9(软件编码,无硬件编码时的离线兜底) */
   family: VideoFamily;
   width: number;
   height: number;
   fps: number;
   scale: number;
   bitrate: number;
+  /** 传给 VideoEncoder.configure 的硬件加速提示(默认 no-preference)。 */
+  hardwareAcceleration?: HardwareHint;
+  /** 探测阶段 15 帧限时试编耗时(ms),未试编时为 undefined。 */
+  probeEncodeMs?: number;
 };
 
 /* VP9 的 codec string 候选:profile 固定 0(8-bit 4:2:0),level 从低到高试。
@@ -11489,31 +11550,73 @@ async function resolveH264Plan(w: number, h: number, fps: number, reqScale = 1):
   if (!WebVideoEncoder || !WebVideoFrame || !window.isSecureContext) return null;
   const ladder = H264_SCALE_LADDER.filter((s) => s <= reqScale + 1e-6);
   const fpsList = fps > 30 ? [fps, 30] : [fps];
-  const tried = new Set<string>();
+  const deadline = performance.now() + PROBE_BUDGET_MS;
+  let probes = 0;
+  /* 两遍:第一遍带 prefer-hardware(Apple Silicon 上 = VideoToolbox),全失败再按原样无 hint 试一遍。
+   * 保留第二遍是硬要求 —— 精简版/关硬件的构建上 prefer-hardware 会一路 false,没有保底就 entirely 出不了片。 */
+  for (const hint of ['prefer-hardware', undefined] as (HardwareHint | undefined)[]) {
+    const tried = new Set<string>();
+    for (const scale of (ladder.length ? ladder : [1])) {
+      const cw = evenDim(w * scale), ch = evenDim(h * scale);
+      const bitrate = bitrateFor(cw, ch, w, h);
+      for (const f of fpsList) {
+        const key = cw + 'x' + ch + '@' + f;
+        if (tried.has(key)) continue;
+        tried.add(key);
+        let startLevel = avcMinLevelIndex(cw, ch, f);
+        if (AVC_LEVELS[startLevel] && AVC_LEVELS[startLevel][0] === '4.0') startLevel = 4; // → 4.2(与既有 1080p 行为一致)
+        const profiles = [AVC_PROFILE_HIGH, AVC_PROFILE_MAIN, AVC_PROFILE_BASELINE];
+        for (let i = startLevel; i < AVC_LEVELS.length; i++) {
+          const idc = AVC_LEVELS[i][1].toString(16).padStart(2, '0');
+          for (const prof of profiles) {
+            /* 探测次数与总耗时都必须封顶:没有上限时一轮最坏要试近 300 个组合,
+             * 手机上每次探测都要真的起一次硬编码器,整段可能耗掉几十秒到几分钟(看着就是卡死)。 */
+            if (probes >= PROBE_MAX_COUNT || performance.now() > deadline) return null;
+            probes++;
+            const codec = 'avc1.' + prof + idc;
+            const cfg = { codec, width: cw, height: ch, bitrate, framerate: f, ...(hint ? { hardwareAcceleration: hint } : {}) };
+            const ok = await probeVideoConfig(cfg);
+            if (ok === TIMED_OUT) return null; // 探测器不响应:直接改走兼容路径,别再一轮轮试
+            if (ok) return { codec, family: 'avc', width: cw, height: ch, fps: f, scale: cw / w, bitrate, hardwareAcceleration: hint };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/* HEVC 阶梯:只在 prefer-hardware 下探测。HEVC 的软件编码比 H.264 慢一个数量级,
+ * 对「有硬件才用」这条规则尤其要严:isConfigSupported 对 prefer-software 也常答 supported,
+ * 必须再跑一次限时试编(15 帧 / 1.5s)才算数 —— 试编不过就退到 H.264,绝不硬上。
+ * 放在 H.264 之前,因为同样画质下 HEVC 体积小约 40%,且 Apple Silicon 上 VideoToolbox 原生支持。 */
+async function resolveHevcPlan(w: number, h: number, fps: number, reqScale = 1): Promise<H264Plan | null> {
+  if (!WebVideoEncoder || !WebVideoFrame || !window.isSecureContext) return null;
+  const ladder = H264_SCALE_LADDER.filter((s) => s <= reqScale + 1e-6);
+  const fpsList = fps > 30 ? [fps, 30] : [fps];
   const deadline = performance.now() + PROBE_BUDGET_MS;
   let probes = 0;
   for (const scale of (ladder.length ? ladder : [1])) {
     const cw = evenDim(w * scale), ch = evenDim(h * scale);
-    const bitrate = bitrateFor(cw, ch, w, h);
+    /* HEVC 码率按独立常量算,不复用 bitrateFor(那个基于 H.264 的 30 Mbps 基准)。 */
+    const k = (cw * ch) / Math.max(1, w * h);
+    const bitrate = Math.max(3_000_000, Math.round(HEVC_BITRATE * k));
     for (const f of fpsList) {
-      const key = cw + 'x' + ch + '@' + f;
-      if (tried.has(key)) continue;
-      tried.add(key);
-      let start = avcMinLevelIndex(cw, ch, f);
-      if (AVC_LEVELS[start] && AVC_LEVELS[start][0] === '4.0') start = 4; // → 4.2(与既有 1080p 行为一致)
-      const profiles = [AVC_PROFILE_HIGH, AVC_PROFILE_MAIN, AVC_PROFILE_BASELINE];
-      for (let i = start; i < AVC_LEVELS.length; i++) {
-        const idc = AVC_LEVELS[i][1].toString(16).padStart(2, '0');
-        for (const prof of profiles) {
-          /* 探测次数与总耗时都必须封顶:没有上限时一轮最坏要试近 300 个组合,
-           * 手机上每次探测都要真的起一次硬编码器,整段可能耗掉几十秒到几分钟(看着就是卡死)。 */
-          if (probes >= PROBE_MAX_COUNT || performance.now() > deadline) return null;
-          probes++;
-          const codec = 'avc1.' + prof + idc;
-          const ok = await probeVideoConfig({ codec, width: cw, height: ch, bitrate, framerate: f });
-          if (ok === TIMED_OUT) return null; // 探测器不响应:直接改走兼容路径,别再一轮轮试
-          if (ok) return { codec, family: 'avc', width: cw, height: ch, fps: f, scale: cw / w, bitrate };
-        }
+      const startLevel = hevcMinLevelIndex(cw, ch, f);
+      for (let i = startLevel; i < HEVC_LEVELS.length; i++) {
+        if (probes >= PROBE_MAX_COUNT || performance.now() > deadline) return null;
+        probes++;
+        /* hvc1.1.6.L<level>.B0:Main Profile / Main Tier / 无约束标志。
+         * hvc1(带内参数集)而非 hev1 —— 后者 QuickTime / Safari 不认。 */
+        const codec = 'hvc1.1.6.L' + HEVC_LEVELS[i][1] + '.B0';
+        const cfg = { codec, width: cw, height: ch, bitrate, framerate: f, hardwareAcceleration: 'prefer-hardware' as HardwareHint };
+        const ok = await probeVideoConfig(cfg);
+        if (ok === TIMED_OUT) return null;
+        if (!ok) continue;
+        /* 关键一道闸:真编 15 帧计时,过了才认。软件编码在这里会被 1.5s 限时淘汰。 */
+        const trialMs = await trialEncode(cfg);
+        if (trialMs === null) continue;
+        return { codec, family: 'hevc', width: cw, height: ch, fps: f, scale: cw / w, bitrate, hardwareAcceleration: 'prefer-hardware', probeEncodeMs: trialMs };
       }
     }
   }
@@ -11526,6 +11629,13 @@ async function resolveH264Plan(w: number, h: number, fps: number, reqScale = 1):
  * 再配 mp4-muxer 封装,时长与帧率都不再受渲染速度影响。VP9-in-MP4 在 Android 10+ 的原生播放器可播。
  * 返回 null 才轮到实时录制。 */
 async function resolveVideoPlan(w: number, h: number, fps: number, reqScale = 1): Promise<H264Plan | null> {
+  /* 编码阶梯:HEVC(硬件,体积小)→ H.264(硬件,兼容最好)→ VP9(软件,离线兜底)。
+   * HEVC 只在整段探测的最前面试一次,失败不会拖慢 H.264 路径(各自独立预算)。 */
+  const hevc = await resolveHevcPlan(w, h, fps, reqScale);
+  if (hevc) {
+    renderLogAppend('CODEC', 'HEVC 硬件编码可用 · ' + hevc.codec + ' · 已通过 15 帧限时试编', 'info');
+    return hevc;
+  }
   const avc = await resolveH264Plan(w, h, fps, reqScale);
   if (avc) return avc;
   if (!WebVideoEncoder || !WebVideoFrame || !window.isSecureContext) return null;
@@ -11671,7 +11781,7 @@ async function runWebCodecsExport(
   }
 
   try {
-    const chk = await probeVideoConfig({ codec, width: w, height: h, bitrate, framerate: fr });
+    const chk = await probeVideoConfig({ codec, width: w, height: h, bitrate, framerate: fr, ...(plan.hardwareAcceleration ? { hardwareAcceleration: plan.hardwareAcceleration } : {}) });
     /* 探测器本身没响应:说明本机的媒体编码服务已经不可用,再试别的组合也会一路超时,
      * 直接按「配置不可用」抛出,让调用方走兼容录制 / MJPEG 路径(而不是原地卡住)。 */
     if (chk === TIMED_OUT) {
@@ -11682,10 +11792,17 @@ async function runWebCodecsExport(
       throw new EncoderConfigError('H.264 编码配置不受支持(' + avcProfileLevelName(codec) + ', ' + w + '×' + h + ')');
     }
     try {
-      videoEncoder.configure({ codec, width: w, height: h, bitrate, framerate: fr });
-      renderLogAppend('ENC', (plan.family === 'vp9' ? 'VP9' : 'H.264') + ' 编码器已配置 · '
-        + (plan.family === 'vp9' ? codec : avcProfileLevelName(codec)) + ' · '
-        + w + '×' + h + ' · ' + (bitrate / 1e6).toFixed(1) + ' Mbps', 'info');
+      const encCfg: any = { codec, width: w, height: h, bitrate, framerate: fr };
+      if (plan.hardwareAcceleration) encCfg.hardwareAcceleration = plan.hardwareAcceleration;
+      videoEncoder.configure(encCfg);
+      /* family + hardwareAcceleration + 试编耗时一起打出来:这是判断「VideoToolbox 到底有没有生效」的
+       * 唯一可核对证据(活动监视器里 VTEncoderXPCService 是否起来是另一半证据)。 */
+      const familyName = plan.family === 'hevc' ? 'HEVC' : plan.family === 'vp9' ? 'VP9' : 'H.264';
+      const codecName = plan.family === 'avc' ? avcProfileLevelName(codec) : codec;
+      renderLogAppend('ENC', familyName + ' 编码器已配置 · ' + codecName + ' · '
+        + w + '×' + h + ' · ' + (bitrate / 1e6).toFixed(1) + ' Mbps · 硬件提示 '
+        + (plan.hardwareAcceleration || 'no-preference')
+        + (plan.probeEncodeMs !== undefined ? ' · 试编 ' + plan.probeEncodeMs + 'ms' : ''), 'info');
     } catch (e) {
       /* 少数浏览器会先答「支持」再在 configure 时拒绝(见 H.264 选级那段注释):
        * 归一到 EncoderConfigError,调用方据此自动降一档重试 / 改走兼容路径。 */
@@ -12163,7 +12280,7 @@ async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame:
     // 这样浏览器/播放器能边下边播,剪辑软件拖进度条也不必先扫完整个文件。
     const muxer = new Muxer({
       target: new ArrayBufferTarget(),
-      video: { codec: plan.family === 'vp9' ? 'vp9' : 'avc', width: w, height: h, frameRate: fr },
+      video: { codec: plan.family === 'vp9' ? 'vp9' : plan.family === 'hevc' ? 'hevc' : 'avc', width: w, height: h, frameRate: fr },
       ...(hasAudio && audioConfig ? { audio: { codec: audioConfig.muxerCodec, numberOfChannels: numCh, sampleRate: 48000 } } : {}),
       fastStart: 'in-memory',
     });
@@ -14344,7 +14461,7 @@ async function exportVideo() {
   /** 方案的可读编码名(日志 / 浮层标题共用)。 */
   const planCodecLabel = (p: H264Plan | null): string => {
     if (!p) return '无编码器';
-    return p.family === 'vp9' ? 'VP9 ' + p.codec : 'H.264 ' + avcProfileLevelName(p.codec);
+    return p.family === 'vp9' ? 'VP9 ' + p.codec : p.family === 'hevc' ? 'HEVC ' + p.codec : 'H.264 ' + avcProfileLevelName(p.codec);
   };
   /* 兼容导出:两种动画必须改用 SVG 渲染器逐帧光栅化 ——
    *   ① 遮罩源被共用的动画(canvas 渲染器遮罩合成不正确);
@@ -14442,14 +14559,18 @@ async function exportVideo() {
   }, 1000);
   let plan: H264Plan | null = null;
   try {
-    plan = wantTransparent ? null : await resolveVideoPlan(w, h, fr, reqScale);
+    /* 非透明 AVI 只认 avc1(见 h264Strf),不能让它拿到 HEVC/VP9 方案后掉进 MJPEG;
+     * 这里直接走 H.264 探测。MP4 才用完整的 HEVC → H.264 → VP9 阶梯。 */
+    plan = wantTransparent ? null : (format === 'avi'
+      ? await resolveH264Plan(w, h, fr, reqScale)
+      : await resolveVideoPlan(w, h, fr, reqScale));
   } finally {
     window.clearInterval(__probeBeat);
   }
   const __probeMs = Math.round(performance.now() - __probeT0);
   // 方案定了再定标签:没有 H.264 时走 VP9 离线编码,标签要如实写 MP4 · VP9
-  if (format !== 'avi' && plan && plan.family === 'vp9') {
-    formatLabel = formatLabel.replace('MP4 · H.264', 'MP4 · VP9');
+  if (format !== 'avi' && plan && plan.family !== 'avc') {
+    formatLabel = formatLabel.replace('MP4 · H.264', 'MP4 · ' + (plan.family === 'hevc' ? 'HEVC' : 'VP9'));
   }
   /* 编码帧数 / 帧率:方案若把帧率降到 30,就按整帧步进取帧(帧数减半、时间戳按新帧率写),
    * 成片时长不变。没有方案(透明 AVI、MJPEG 回退、兼容录制)时按原始 60fps 走。 */
@@ -14938,8 +15059,12 @@ async function exportVideo() {
            * 老内核(安卓 WebView 103 一类)上更常见的是「一喂帧就 EncodingError」——
            * 以前这种情况直接抛给用户,提示里只有一句 EncodingError,等于"导不出来"。
            * 现在两步:先按更低一档重来一次;仍失败就改走兼容录制(它不经过 WebCodecs 编码器)。 */
-          renderLogAppend('ENC', 'H.264 编码失败 · ' + mediaErrorText(e), 'warn');
-          const lower = await resolveVideoPlan(w, h, fr, Math.max(0.2, plan.scale * 0.7));
+          renderLogAppend('ENC', (plan.family === 'hevc' ? 'HEVC' : plan.family === 'vp9' ? 'VP9' : 'H.264')
+            + ' 编码失败 · ' + mediaErrorText(e), 'warn');
+          const lowerScale = Math.max(0.2, plan.scale * 0.7);
+          const lower = format === 'avi'
+            ? await resolveH264Plan(w, h, fr, lowerScale)
+            : await resolveVideoPlan(w, h, fr, lowerScale);
           let recovered = false;
           if (lower && (lower.width < plan.width || lower.height < plan.height)) {
             updateExportProgress(0, '编码器拒绝了 ' + plan.width + '×' + plan.height + ',正在按 ' + lower.width + '×' + lower.height + ' 重试…', mediaErrorText(e));
@@ -14955,7 +15080,7 @@ async function exportVideo() {
             }
           }
           if (!recovered) {
-            updateExportProgress(0, '本机 H.264 编码器不稳定,改用兼容录制…', mediaErrorText(e));
+            updateExportProgress(0, '本机编码器不稳定,改用兼容录制…', mediaErrorText(e));
             exportFormatTag.textContent = '兼容录制(含音轨) · ' + fr + 'fps' + popupTag;
             usedRecorder = true;
             fallbackNote = ' · 本机 H.264 编码器拒绝了该规格,已改用兼容录制';

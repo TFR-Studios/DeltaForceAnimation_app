@@ -20,14 +20,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
+import browserPath from './browser.mjs';
 
 const args = process.argv.slice(2);
 const arg = (n, d) => { const i = args.indexOf('--' + n); return i >= 0 ? args[i + 1] : d; };
-const CHROME = process.env.CHROME_PATH || [
-  'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-  (process.env.LOCALAPPDATA || '') + '\\Google\\Chrome\\Application\\chrome.exe',
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-].find((p) => p && fs.existsSync(p));
+const CHROME = browserPath;
 if (!CHROME) { console.error('NO_BROWSER'); process.exit(2); }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
