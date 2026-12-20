@@ -120,6 +120,7 @@ const PROBE_JS = `(async () => {
       barPresent: !!document.getElementById('downloadsBar'),
     },
     h264: {},
+    hevc: {},
     aac: null,
   };
   const probe = async (cfg) => {
@@ -130,6 +131,10 @@ const PROBE_JS = `(async () => {
     out.h264.baseline1080p30 = await probe({ codec: 'avc1.42E01E', width: 1920, height: 1080, bitrate: 8000000, framerate: 30 });
     out.h264.high1080p60 = await probe({ codec: 'avc1.640028', width: 1920, height: 1080, bitrate: 12000000, framerate: 60 });
     out.h264.preferHardware1080p60 = await probe({ codec: 'avc1.640028', width: 1920, height: 1080, bitrate: 12000000, framerate: 60, hardwareAcceleration: 'prefer-hardware' });
+    /* HEVC 只探 prefer-hardware:软件编码在这里没有意义,而 isConfigSupported 对 prefer-software
+     * 也常答 supported,探它反而误导。真正是否走得通由导出时的 15 帧限时试编决定。 */
+    out.hevc.hardware1080p60 = await probe({ codec: 'hvc1.1.6.L120.B0', width: 1920, height: 1080, bitrate: 6000000, framerate: 60, hardwareAcceleration: 'prefer-hardware' });
+    out.hevc.hardware4k30 = await probe({ codec: 'hvc1.1.6.L150.B0', width: 3840, height: 2160, bitrate: 12000000, framerate: 30, hardwareAcceleration: 'prefer-hardware' });
   }
   if (out.exports.audioEncoder) {
     try {
@@ -482,7 +487,7 @@ async function runSmoke(ctx) {
   lines.push(`硬件编码(video_encode): ${report.gpu.video_encode || '未知'}   视频解码: ${report.gpu.video_decode || '未知'}`);
   if (report.page) {
     lines.push(`首屏: 加载界面已隐藏=${report.page.loadingHidden} 当前动画=${report.page.animName} 预览节点=${report.page.stageSvgNodes} 侧栏条目=${report.page.sideRows} 字体=${report.page.fontSetSize}`);
-    lines.push(`编码能力: H.264 1080p60=${report.page.h264.high1080p60} AAC=${report.page.aac} 桌面桥=${report.page.desktopBridge}`);
+    lines.push(`编码能力: H.264 1080p60=${report.page.h264.high1080p60} HEVC 硬编 1080p60=${report.page.hevc && report.page.hevc.hardware1080p60} AAC=${report.page.aac} 桌面桥=${report.page.desktopBridge}`);
   }
   if (report.timeline && report.timeline.samples) {
     const last = report.timeline.samples[report.timeline.samples.length - 1];

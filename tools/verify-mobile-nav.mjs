@@ -11,7 +11,8 @@
 import puppeteer from 'puppeteer-core';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+import browserPath from './browser.mjs';
+const CHROME = browserPath;
 const argv = process.argv.slice(2);
 const argUrl = argv.indexOf('--url');
 const BASE = argUrl >= 0 ? argv[argUrl + 1] : (process.env.VERIFY_BASE || 'http://127.0.0.1:5173/');

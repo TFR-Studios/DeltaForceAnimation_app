@@ -16,7 +16,7 @@
  * 只表示**下次启动时的默认值**。
  * ========================================================================== */
 
-export type ExportFormatPref = 'mp4' | 'avi';
+export type ExportFormatPref = 'mp4' | 'avi' | 'prores';
 export type ExportResPref = 'auto' | '1' | '0.75' | '0.5';
 /** 并行导出的线程数偏好:'auto' 由 src/export-threads.ts 按本机性能决定 */
 export type ExportThreadsPref = 'auto' | 1 | 2 | 3 | 4 | 6 | 8;
@@ -80,7 +80,7 @@ function readStored(): StoredShape {
 }
 
 function coerceFormat(v: unknown): ExportFormatPref {
-  return v === 'avi' ? 'avi' : 'mp4';
+  return v === 'avi' ? 'avi' : v === 'prores' ? 'prores' : 'mp4';
 }
 function coerceRes(v: unknown): ExportResPref {
   return v === '1' || v === '0.75' || v === '0.5' ? v : 'auto';

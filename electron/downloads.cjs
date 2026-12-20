@@ -271,7 +271,7 @@ function scanDir(dir) {
     const st = safeStat(full);
     if (!st || !st.isFile()) continue;
     const ext = path.extname(name).toLowerCase();
-    if (ext !== '.mp4' && ext !== '.avi' && ext !== '.webm') continue;
+    if (ext !== '.mp4' && ext !== '.avi' && ext !== '.webm' && ext !== '.mov') continue;
     out.push({ path: full, name, size: st.size, mtime: st.mtime.toISOString() });
   }
   return out;

@@ -4,12 +4,15 @@
  * 这个文件负责把原来"用 Chrome 打开的静态网站"变成双击即用的 Windows 应用。
  * 四块内容:
  *
- *  1) 内置静态服务(createStaticServer)
+ *  1) 内置 app:// 协议(registerAppProtocol)
  *     站点里到处是 fetch() / HEAD 请求(按需拉动画 JSON、读 Content-Length 算进度),
  *     而且导出用的 WebCodecs 只在**安全上下文**里可用。直接 file:// 打开:相对资源会被
- *     CORS 拦、fetch 直接失败、isSecureContext 也不作数。所以这里自己起一个只监听
- *     127.0.0.1、端口随机(交给系统分配)、把 dist/ 当站点根目录的迷你 http 服务,
- *     等价于原来的 `vite preview`,只是不需要用户先跑命令、也不占固定端口。
+ *     CORS 拦、fetch 直接失败、isSecureContext 也不作数。所以这里注册一个只服务 dist/
+ *     的私有协议 app://dfae(标准 + 安全上下文 + 支持 fetch + 流式响应),等价于原来的
+ *     `vite preview`,但不需要端口、不会和别的程序抢端口。
+ *     为什么不用「127.0.0.1 + 随机端口」:localStorage 按源(scheme+host+port)隔离,
+ *     每次启动端口都变 = 每次都是新源 = 设置 / 主题 / 最近使用全部「没保存」。
+ *     app://dfae 的源恒定,偏好才能跨启动保留。
  *
  *  2) 原生窗口 / 菜单 / 单实例 / 窗口大小记忆
  *     双击第二次时聚焦已有窗口而不是再开一个;关窗即退出(桌面应用的习惯);
@@ -28,14 +31,14 @@
  * 修改这个文件时的两条红线:
  *  - 不要打开 nodeIntegration、不要给渲染进程 Node 能力:站点本身不需要,开了只是扩大攻击面;
  *  - 不要在 file:// 上做妥协(比如把站点改成相对路径去适配):WebCodecs 与 fetch 都依赖
- *    http(s) 源,保住内置服务是最省事的做法。
+ *    安全上下文,保住 app:// 协议是最省事的做法。
  * ========================================================================== */
 'use strict';
 
-const { app, BrowserWindow, Menu, shell, dialog, session, Notification, nativeImage, ipcMain, net, clipboard } = require('electron');
-const http = require('node:http');
+const { app, BrowserWindow, Menu, shell, dialog, session, Notification, nativeImage, ipcMain, net, clipboard, protocol } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { Readable } = require('node:stream');
 /* 应用内更新:下载流写盘 + detached 启动安装器(见 5c 段) */
 const spawn = require('node:child_process').spawn;
 const { createDownloads } = require('./downloads.cjs');
@@ -156,7 +159,7 @@ const WINDOW_CHROME = process.platform === 'darwin'
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 /* ---------------------------------------------------------------------------
- * 1. 内置静态服务
+ * 1. 内置 app:// 协议(站点根目录 / MIME / Range)
  * ------------------------------------------------------------------------- */
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -182,6 +185,7 @@ const MIME = {
   '.m4a': 'audio/mp4',
   '.mp4': 'video/mp4',
   '.avi': 'video/x-msvideo',
+  '.mov': 'video/quicktime',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -239,35 +243,63 @@ function parseRange(header, size) {
   return { start, end };
 }
 
-function createStaticServer() {
-  const server = http.createServer((req, res) => {
-    const method = req.method || 'GET';
+/* ---------------------------------------------------------------------------
+ * 1b. 内置 app:// 协议(替代原来的 127.0.0.1 随机端口 http 服务)
+ *
+ * 为什么必须换成稳定源:localStorage 按「scheme + host + port」隔离。原来每次启动
+ * 都 listen(0) 拿一个随机端口,源就跟着变,设置页 / 主题 / 侧栏 / 最近使用全被
+ * 写进一个下次再也找不到的源里 —— 表现就是「偏好设置没有保存」。
+ * app://dfae 是标准 + 安全上下文的自定义协议:fetch / WebCodecs / 相对路径 /
+ * 按源隔离的存储都照常工作,且不需要监听任何端口。
+ * ------------------------------------------------------------------------- */
+const APP_SCHEME = 'app';
+const APP_HOST = 'dfae';
+const APP_ORIGIN = APP_SCHEME + '://' + APP_HOST;
+
+/* 必须在 app ready 之前注册:standard 让 URL 按常规解析(相对路径 / 源隔离),
+ * secure 让页面处于安全上下文(WebCodecs / crypto 可用),stream 允许流式响应体,
+ * supportFetchAPI 让渲染进程的 fetch() 能直接读 app:// 地址。 */
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+      codeCache: true,
+    },
+  },
+]);
+
+function textResponse(status, body, extraHeaders) {
+  return new Response(body, {
+    status,
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', ...(extraHeaders || {}) },
+  });
+}
+
+/** 注册 app:// 处理器:只读 dist/,支持 Range / HEAD / 指纹资源长缓存,未知扩展名回落 index.html。 */
+function registerAppProtocol() {
+  protocol.handle(APP_SCHEME, (request) => {
+    const method = request.method || 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
-      res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD' });
-      res.end('method not allowed');
-      return;
+      return textResponse(405, 'method not allowed', { Allow: 'GET, HEAD' });
     }
     let pathname;
     try {
-      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+      pathname = new URL(request.url).pathname;
     } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('bad request');
-      return;
+      return textResponse(400, 'bad request');
     }
     const file = resolveSiteFile(pathname);
-    if (!file) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('404 ' + pathname);
-      return;
-    }
+    if (!file) return textResponse(404, '404 ' + pathname);
     let size = 0;
     try {
       size = fs.statSync(file).size;
     } catch {
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('stat failed');
-      return;
+      return textResponse(500, 'stat failed');
     }
     const ext = path.extname(file).toLowerCase();
     const headers = {
@@ -277,39 +309,21 @@ function createStaticServer() {
        * 否则用户改了 dist 重新打开还是旧界面。 */
       'Cache-Control': pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
     };
-    const range = method === 'GET' ? parseRange(req.headers.range, size) : null;
+    const range = method === 'GET' ? parseRange(request.headers.get('range'), size) : null;
     if (range && range.invalid) {
-      res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}` });
-      res.end();
-      return;
+      return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
     }
     const start = range ? range.start : 0;
     const end = range ? range.end : size - 1;
     const length = end - start + 1;
     headers['Content-Length'] = String(length);   // 站点靠 Content-Length 算加载进度,必须给准
     if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-    res.writeHead(range ? 206 : 200, headers);
-    if (method === 'HEAD') {
-      res.end();
-      return;
-    }
+    const status = range ? 206 : 200;
+    if (method === 'HEAD') return new Response(null, { status, headers });
     const stream = fs.createReadStream(file, { start, end });
-    stream.on('error', () => { try { res.destroy(); } catch { /* 忽略 */ } });
-    stream.pipe(res);
-  });
-  server.on('clientError', (_err, socket) => { try { socket.destroy(); } catch { /* 忽略 */ } });
-  return server;
-}
-
-/** 起服务并把端口交给系统分配(0 → 随机空闲端口),避免与用户其它程序抢 5173。 */
-function startStaticServer() {
-  return new Promise((resolve, reject) => {
-    const server = createStaticServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      resolve({ server, origin: `http://127.0.0.1:${port}` });
-    });
+    /* Response 的流被页面取消(切换动画 / 中断加载)时立刻关掉文件句柄 */
+    stream.on('error', () => { try { stream.destroy(); } catch { /* 忽略 */ } });
+    return new Response(Readable.toWeb(stream), { status, headers });
   });
 }
 
@@ -351,59 +365,85 @@ function saveWindowState(win) {
  * 3. 菜单 / 下载 / 说明
  * ------------------------------------------------------------------------- */
 function buildMenu(win, origin) {
-  const template = [
-    {
-      label: '文件',
-      submenu: [
-        { label: '打开导出文件夹', click: () => shell.openPath(downloads ? downloads.dir() : app.getPath('downloads')) },
-        { label: '打开应用数据目录', click: () => shell.openPath(app.getPath('userData')) },
-        { type: 'separator' },
-        { role: 'quit', label: '退出' },
-      ],
-    },
-    {
-      label: '视图',
-      submenu: [
-        { role: 'reload', label: '重新加载' },
-        { role: 'forceReload', label: '强制重新加载' },
-        {
-          label: '开发者工具',
-          accelerator: 'F12',
-          click: () => win.webContents.toggleDevTools(),
-        },
-        { type: 'separator' },
-        { role: 'resetZoom', label: '实际大小' },
-        { role: 'zoomIn', label: '放大' },
-        { role: 'zoomOut', label: '缩小' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '全屏' },
-      ],
-    },
-    {
-      label: '帮助',
-      submenu: [
-        {
-          label: '在线站点',
-          click: () => shell.openExternal('https://df.tfr-studio.top'),
-        },
-        {
-          label: '关于',
-          click: () => dialog.showMessageBox(win, {
-            type: 'info',
-            title: '关于',
-            message: '三角洲行动动画编辑器',
-            detail: [
-              `桌面版 ${app.getVersion()}`,
-              `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
-              '',
-              '动画素材版权归原游戏所有,编辑器代码以 GPL-3.0 开源。',
-            ].join('\n'),
-            buttons: ['好'],
-          }),
-        },
-      ],
-    },
-  ];
+  const isMac = process.platform === 'darwin';
+
+  /* 「关于」在 Windows 归帮助菜单、在 macOS 归应用菜单(Apple 菜单),两处共用同一实现。 */
+  const aboutItem = {
+    label: '关于三角洲行动动画编辑器',
+    click: () => dialog.showMessageBox(win, {
+      type: 'info',
+      title: '关于',
+      message: '三角洲行动动画编辑器',
+      detail: [
+        `桌面版 ${app.getVersion()}`,
+        `Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · Node ${process.versions.node}`,
+        '',
+        '动画素材版权归原游戏所有,编辑器代码以 GPL-3.0 开源。',
+      ].join('\n'),
+      buttons: ['好'],
+    }),
+  };
+
+  const fileMenu = {
+    label: '文件',
+    submenu: [
+      { label: '打开导出文件夹', click: () => shell.openPath(downloads ? downloads.dir() : app.getPath('downloads')) },
+      { label: '打开应用数据目录', click: () => shell.openPath(app.getPath('userData')) },
+      /* macOS 的「退出」按 HIG 放应用菜单,不放文件菜单;Windows 保持原样。 */
+      ...(isMac ? [] : [{ type: 'separator' }, { role: 'quit', label: '退出' }]),
+    ],
+  };
+
+  const viewMenu = {
+    label: '视图',
+    submenu: [
+      { role: 'reload', label: '重新加载' },
+      { role: 'forceReload', label: '强制重新加载' },
+      {
+        label: '开发者工具',
+        /* F12 在 macOS 常被系统 / 其它应用占用,补一条 Cmd+Alt+I(Chromium 惯例)。
+         * Windows 保留 F12 单键。 */
+        accelerator: isMac ? 'Cmd+Alt+I' : 'F12',
+        click: () => win.webContents.toggleDevTools(),
+      },
+      { type: 'separator' },
+      { role: 'resetZoom', label: '实际大小' },
+      { role: 'zoomIn', label: '放大' },
+      { role: 'zoomOut', label: '缩小' },
+      { type: 'separator' },
+      { role: 'togglefullscreen', label: '全屏' },
+    ],
+  };
+
+  const helpMenu = {
+    label: '帮助',
+    submenu: [
+      { label: '在线站点', click: () => shell.openExternal('https://df.tfr-studio.top') },
+      /* macOS 上「关于」已在应用菜单,帮助里不再重复。 */
+      ...(isMac ? [] : [aboutItem]),
+    ],
+  };
+
+  /* macOS 应用菜单(第一项,系统显示为应用名):关于 / 隐藏 / 服务 / 退出。
+   * 用 role 让系统接管标准行为与本地化快捷键,不要自己写 click。 */
+  const appMenu = {
+    label: app.getName(),
+    submenu: [
+      aboutItem,
+      { type: 'separator' },
+      { role: 'hide', label: '隐藏应用' },
+      { role: 'hideOthers', label: '隐藏其它窗口' },
+      { role: 'unhide', label: '显示全部' },
+      { type: 'separator' },
+      { role: 'services', label: '服务', submenu: [] },
+      { type: 'separator' },
+      { role: 'quit', label: '退出' },
+    ],
+  };
+
+  const template = isMac
+    ? [appMenu, fileMenu, viewMenu, helpMenu]
+    : [fileMenu, viewMenu, helpMenu];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -442,7 +482,9 @@ function installDownloadHandler(getWin) {
           defaultPath: path.join(downloads ? downloads.dir() : app.getPath('downloads'), filename),
           filters: ext === '.avi'
             ? [{ name: 'AVI 视频', extensions: ['avi'] }, { name: '所有文件', extensions: ['*'] }]
-            : [{ name: 'MP4 视频', extensions: ['mp4'] }, { name: '所有文件', extensions: ['*'] }],
+            : ext === '.mov'
+              ? [{ name: 'QuickTime 影片 (MOV)', extensions: ['mov'] }, { name: '所有文件', extensions: ['*'] }]
+              : [{ name: 'MP4 视频', extensions: ['mp4'] }, { name: '所有文件', extensions: ['*'] }],
         });
       }
     }
@@ -741,15 +783,13 @@ async function bootstrap() {
     return;
   }
 
-  let server = null;
   if (DEV_URL) {
     appOrigin = DEV_URL.replace(/\/+$/, '');
     mlog('info', '使用开发服务器', appOrigin);
   } else {
-    const started = await startStaticServer();
-    server = started.server;
-    appOrigin = started.origin;
-    mlog('info', '静态服务已启动', '地址 ' + appOrigin + '\n站点根目录 ' + DIST_DIR);
+    registerAppProtocol();
+    appOrigin = APP_ORIGIN;
+    mlog('info', '内置协议已就绪', '地址 ' + appOrigin + '\n站点根目录 ' + DIST_DIR);
   }
 
   /* 导出落盘 / 下载列表。必须在 installDownloadHandler 之前建好 ——
@@ -789,10 +829,12 @@ async function bootstrap() {
     if (!severe) return;
     diagnostics.consoleIssues.push({ level: String(level), message: String(message).slice(0, 500), source: String(source || ''), line });
   });
-  session.defaultSession.webRequest.onCompleted({ urls: ['*://*/*'] }, (d) => {
+  /* 诊断用 webRequest 监听:http(s) 与内置 app:// 都收(自定义协议不在通配 http 匹配里) */
+  const WATCH_URLS = ['*://*/*', 'app://*/*'];
+  session.defaultSession.webRequest.onCompleted({ urls: WATCH_URLS }, (d) => {
     if (d.statusCode >= 400) diagnostics.badResponses.push({ status: d.statusCode, method: d.method, url: d.url.slice(0, 300) });
   });
-  session.defaultSession.webRequest.onErrorOccurred({ urls: ['*://*/*'] }, (d) => {
+  session.defaultSession.webRequest.onErrorOccurred({ urls: WATCH_URLS }, (d) => {
     diagnostics.badResponses.push({ status: -1, error: d.error, method: d.method, url: d.url.slice(0, 300) });
   });
 
@@ -834,7 +876,6 @@ async function bootstrap() {
     } finally {
       downloads.setPromptOnSave(promptBefore);
     }
-    if (server) server.close();
     app.exit(code);
     return;
   }
@@ -842,7 +883,6 @@ async function bootstrap() {
   if (MEASURE) {
     const { runMeasure } = require('./measure.cjs');
     const code = await runMeasure({ win: mainWindow, origin: appOrigin, outDir: MEASURE_OUT, downloads });
-    if (server) server.close();
     app.exit(code);
     return;
   }
@@ -851,7 +891,6 @@ async function bootstrap() {
 
   app.on('window-all-closed', () => {
     mlog('info', '所有窗口已关闭,退出应用');
-    if (server) server.close();
     app.quit();
   });
 }

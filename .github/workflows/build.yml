@@ -1,0 +1,124 @@
+# 桌面端打包(Windows + macOS arm64)
+#
+# 定位:**构建适配检查 + 产物留存**,不是正式发版。正式发版仍在本机走
+# `管理工具.bat` → 发布新版本(见 README「发版」段),原因有三:
+#   1. 音频提取 / 图标提取是本机专属模块(源码不进公开仓库),CI 构建出来的包
+#      天然缺这两格入口 —— 功能不完整,不适合当正式安装包;
+#   2. 发版要同时推 GitHub + GitCode、改三处版本号、建发行版,这一串都在本机脚本里;
+#   3. 本机 ad-hoc 签名 + 上传流程已经跑通,没有云端密钥要托管。
+# 所以这里只保证「代码在任何平台都能干净构建出包」,把产物留作下载 / 排障。
+#
+# 两个平台分开跑:macOS 的签名钩子(electron/sign-mac.cjs)要 codesign,只能在
+# macos runner 上执行;Windows 的 NSIS / portable 只能在 windows runner 上出。
+# 版本真源是 package.json,CI 不改版本号,只跑 check-version 做一致性闸门。
+
+name: 打包桌面端
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # 仅 tag 构建建 Release 用;普通 push 不需要写权限
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Windows:dir + portable + nsis(与本机 `npm run dist` 同一套 electron-builder)
+  # ---------------------------------------------------------------------------
+  build-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: 安装依赖
+        # 项目没有 CI 锁文件约束,用 npm install(与本机首发一致),不跑脚本钩子里的原生编译
+        run: npm install --no-audit --no-fund
+
+      - name: 版本闸门
+        run: node scripts/check-version.mjs
+
+      - name: 构建前端 + 打包 Windows
+        run: npm run dist
+
+      - name: 上传 Windows 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfae-windows-x64
+          path: |
+            release/*.exe
+            release/*.zip
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # macOS arm64:dmg + ad-hoc 签名(与本机 `npm run dist:mac` 同一套)
+  # macos-latest 是 arm64 runner,出的包就是 arm64;不跑 universal / amd64。
+  # ---------------------------------------------------------------------------
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: 安装依赖
+        run: npm install --no-audit --no-fund
+
+      - name: 版本闸门
+        # tag 构建时 HEAD 在 vX.Y.Z 上,check-version 会核对标签名=版本号;
+        # 普通分支 push 它只核对三处配置版本一致。
+        run: node scripts/check-version.mjs
+
+      - name: 构建前端 + 打包 macOS arm64
+        run: npm run dist:mac
+
+      - name: 校验签名
+        # ad-hoc 签名 + Hardened Runtime;verify 失败说明产物会被 Gatekeeper 拦,直接让 job 失败
+        run: |
+          APP=$(find release/mac-arm64 -maxdepth 1 -name '*.app' -type d | head -1)
+          codesign --verify --deep --strict "$APP"
+
+      - name: 上传 macOS 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfae-macos-arm64
+          path: release/*.dmg
+          if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # 打 tag(vX.Y.Z)时把两个平台的产物挂到 GitHub Release。
+  # 只挂 CI 构建的包;正式发行版仍由本机脚本补齐(含本机专属模块的完整包)。
+  # ---------------------------------------------------------------------------
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-win, build-mac]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: 汇总产物
+        run: find artifacts -type f -printf '%p (%s bytes)\n'
+
+      - name: 创建 Release 并上传产物
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/dfae-windows-x64/*
+            artifacts/dfae-macos-arm64/*
+          fail_on_unmatched_files: false

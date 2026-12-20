@@ -497,7 +497,9 @@ function localAssets() {
   };
   /* 默认只列出当前版本的包:release\ 里可能还躺着 1.0.0 的旧 exe,
    * 补传时选错就会把旧版本传到新版本的发行版上。 */
-  add('release', (n) => (n.endsWith('.exe') || n.endsWith('.zip')) && n.includes(pkgVersion()));
+  /* macOS 的 arm64 dmg 也纳入发布资产(以前只认 exe/zip,mac 包传不上去)。
+   * .blockmap 是 electron-builder 的增量更新元数据,不是给用户下的安装包,排除。 */
+  add('release', (n) => (n.endsWith('.exe') || n.endsWith('.zip') || n.endsWith('.dmg')) && n.includes(pkgVersion()));
   /* 安卓产物:gradle 给的是 app-universal-release.apk,但发行版里必须叫
    * dfae-<版本>-arm64-v8a.apk(发行说明、更新检查、用户认知都按这个名字)。
    * 以前直接拿 gradle 的文件名上传,GitCode 上就会出现一个没人认识的名字。 */
@@ -543,7 +545,7 @@ async function actionUpload() {
   const files = localAssets();
   if (!files.length) {
     warn('本地没找到打好的安装包。');
-    info('路径找的是 release\\*.exe / release\\*.zip 和安卓的 build 输出目录。');
+    info('路径找的是 release\\*.exe / release\\*.zip / release\\*.dmg 和安卓的 build 输出目录。');
     info('先跑一次「构建应用.bat」,或者从 GitHub 的发行版下载下来再传。');
     return;
   }

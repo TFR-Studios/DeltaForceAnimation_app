@@ -17,9 +17,14 @@ import path from 'node:path';
 const APP_VERSION = String(JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || '0.0.0');
 
 export default defineConfig({
+  /* 依赖预打包:ProRes 编码器及其并行 worker 是「首次选 ProRes 导出才 import」的懒加载依赖,
+   * 开发模式下 Vite 若在导出中途才发现它们会重新预打包并整页刷新,直接打断导出
+   * (见 prores-wasm-encoder README)。启动时就列入,生产构建不受影响。 */
+  optimizeDeps: {
+    include: ['mediabunny', 'prores-wasm-encoder', 'prores-wasm-encoder/parallel', 'prores-wasm-encoder/mediabunny'],
+  },
   server: {
-    port: 5173,
-    /* 文件监听必须忽略"原子写"留下的临时目录。
+    port: 5173,    /* 文件监听必须忽略"原子写"留下的临时目录。
      * 编辑器 / 脚本 / 工具写文件时常先建 <name>.<pid>.<uuid>.tmpdir/ 再改名落地,
      * Windows 上这类目录会被 fs.watch 报 EBUSY(资源被锁),而 chokidar 的 error 是未捕获异常,
      * 一抛就整个 dev server 退出(实测:改 AGENTS.md、src/features/icons/page.ts 时各崩一次)。

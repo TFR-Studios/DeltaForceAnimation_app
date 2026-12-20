@@ -5,7 +5,8 @@
  * 用 dev 服务器跑:npm run dev 后 node tools/verify-mobile-layout.mjs */
 import puppeteer from 'puppeteer-core';
 import { fileURLToPath } from 'node:url';
-const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+import browserPath from './browser.mjs';
+const CHROME = browserPath;
 const URL_ = process.env.VERIFY_BASE || 'http://127.0.0.1:5173/';
 const shot = (n) => fileURLToPath(new URL('./' + n, import.meta.url));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -1,7 +1,7 @@
 {
   "name": "delta-force-animation-editor-desktop",
   "private": true,
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "三角洲行动动画编辑器 · Windows 桌面版(Electron):内置十套游戏动画的 Lottie 预览 / 编辑 / 视频导出",
   "author": "TFR-Studios",
   "license": "GPL-3.0",
@@ -21,6 +21,7 @@
     "dist": "npm run build && electron-builder --win --x64 && node scripts/clean-release.mjs",
     "dist:dir": "npm run build && electron-builder --win dir --x64 && node scripts/clean-release.mjs",
     "dist:portable": "npm run build && electron-builder --win portable --x64 && node scripts/clean-release.mjs",
+    "dist:mac": "npm run build && electron-builder --mac --arm64",
     "clean:release": "node scripts/clean-release.mjs",
     "tauri": "tauri"
   },
@@ -82,6 +83,26 @@
       "verifyUpdateCodeSignature": false,
       "artifactName": "DeltaForceAnimationEditor-${version}-${arch}.${ext}"
     },
+    "mac": {
+      "icon": "build/icon.icns",
+      "identity": "-",
+      "hardenedRuntime": true,
+      "sign": "./electron/sign-mac.cjs",
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "DeltaForceAnimationEditor-${version}-arm64.${ext}"
+    },
+    "dmg": {
+      "title": "三角洲行动动画编辑器 ${version}"
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -109,6 +130,8 @@
     "@fluentui/web-components": "^3.1.3",
     "ag-psd": "^34.2.2",
     "koffi": "^3.3.7",
+    "mediabunny": "^1.66.8",
+    "prores-wasm-encoder": "^1.0.3",
     "texture2ddecoder-wasm": "^1.2.6"
   }
 }
