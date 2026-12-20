@@ -100,6 +100,7 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - `node tools/verify-export-fallback.mjs` AAC / Opus / 无 WebCodecs / 移动端下载门禁
 - `node tools/verify-export-resilience.mjs` 探测挂死、编码器报错、透明 AVI 内存护栏后按钮锁复位
 - `node tools/verify-render-log.mjs` 导出浮层里的渲染器日志(卡片边界、无横向溢出)
+- `node tools/verify-prores-color.mjs` ProRes 导出颜色回归(先 `npm run dev`,吃 `__exportCanvas`):把 `VideoFrame.copyTo` 打补丁成忽略 `format`、原样拷贝(模拟 Chromium 126 / Electron 31 的 `WebCodecsCopyToRGB` 关闭),驱动真实 UI 导出透明 4444 与不透明 422 HQ;解码末帧与导出画布逐像素比色(同序误差小、对调误差大)、透明 4444 的透明区与半透明 alpha 保留
 - `node tools/verify-image-editor.mjs` 图片编辑器:右栏(图层列表高度 / 场景折叠 / 可拖宽度 / 画布点选)/ 内置 PSD 载入 / 4 张背景图切换与撤销(换背景后屏幕无透明孔)/ 自定义背景上传(真实文件选择器 + 合成图 + 拖放 + 移除,带挖孔与不透明照片两路)/ 自定义名片上传(首格入口、应用后画面有像素、换图不吃旧缓存、移除与撤销)/ 滚轮缩放+拖动平移+双击复位 / 改字改色改透明度 / 名片选择器(190 张、分类、搜索、方向键、等比/自由/透视三种模式、单角拖动、整体平移、旋转、复位、换背景位置不变、来源标注、Esc 焦点归还)/ 导出 PNG(含忙碌态、结果卡、「打开文件夹」/整幅不透明且屏幕中心非黑)/ 撤销(含名片)/ 窄屏 / 手机底栏入口 + 舞台下控制条 + 分区 chips 跳转 + 双指捏合缩放 / 编辑区拉条折叠 / 名片触屏缩放 / 横屏左右分栏
 - `node tools/verify-opcard-editor.mjs` 干员名片:页签切换 / card.psd 载入(896×1440、3 徽章、2 称号行、5 文字图层)/ 状态分组互斥 / 徽章选择器与搜索、大小、显隐、复位 / 称号只有换图与显隐(无透明度)/ 文字改内容与显隐 / 背景上传与裁剪滑杆 / 导出 PNG(假桥)/ 窄屏不溢出
 - `node tools/verify-feature-modules.mjs` 功能模块系统:导航由注册表生成、功能页容器首次进入才建、各页都能挂载、重复进出不重复挂载、手机端五格

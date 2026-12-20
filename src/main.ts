@@ -12550,8 +12550,17 @@ async function exportVideoMp4(data: any, canvas: HTMLCanvasElement, renderFrame:
  *   · 体积按 ProRes 固定码率走(1080p30 422 HQ 约 220 Mbps),10 秒就能到数百 MB,
  *     所以体积按目标码率给上限估算,不拿 MP4 的体积口径。
  * 透明背景:仅 4444 / 4444 XQ 档位带 alpha —— 编码配置传 alpha:'keep',MOV 样本描述
- * 由 mediabunny 自动写成 depth 32;合成画布透明模式每帧 clearRect 后叠图层(Straight 未预乘),
- * 缩放分支同样先 clearRect 再 drawImage,避免半透明像素与上一帧叠加出残影。 */
+ * 由 mediabunny 自动写成 depth 32;合成画布透明模式每帧 clearRect 后叠图层,缩放分支同样先
+ * clearRect 再 drawImage,避免半透明像素与上一帧叠加出残影。
+ * 取帧方式:每帧用 2D 上下文的 getImageData() 读「未预乘 RGBA」,包成 VideoSample 交给
+ * VideoSampleSource —— 不用 CanvasSource。原因有两条:
+ *   ① CanvasSource 把画布包成 VideoFrame,prores 适配层再用 VideoFrame.copyTo({format:'RGBA'})
+ *      取像素;Chromium 126 / Electron 31 及更早内核里 copyTo 的 RGB 格式转换是实验特性(默认关),
+ *      对 GPU 画布产出的 BGRA 帧会原样拷贝 BGRA 字节,红蓝通道对调(蓝→橙、红→蓝)。
+ *      适配层的一次性探针用的是 OffscreenCanvas(帧格式恰为 RGBA),探不出这个问题。
+ *      RGBA 缓冲区样本走 mediabunny 自己的拷贝路径,完全不经过 VideoFrame.copyTo,与内核版本无关。
+ *   ② getImageData 本来就是 Straight(未预乘)RGBA,正好是 ProRes 4444 的 alpha 约定;
+ *      CanvasSource 走画布帧时半透明像素已被预乘,写进 4444 会偏暗。 */
 type ProResProfileId = 'proxy' | 'lt' | 'standard' | 'hq' | '4444' | '4444xq';
 /* 码率取自 Apple ProRes 白皮书 1080p29.97 的近似值;真实码率随画面复杂度浮动,仅用于估算 */
 const PRORES_PROFILES: Record<ProResProfileId, { label: string; fourcc: string; bitrate1080p30: number }> = {
@@ -12636,13 +12645,14 @@ async function exportVideoProRes(
     }
   }
 
-  /* 编码画布:目标尺寸与合成画布不同时先缩放(与 MP4 / AVI 同一套) */
+  /* 取帧画布:目标尺寸与合成画布不同时先缩放。像素一律用 getImageData 读 RGBA(见函数头注释),
+   * 所以无论缩放与否都持有一个 2D 上下文;缩放画布加 willReadFrequently(CPU 后备)让逐帧读回更便宜。 */
   const srcW = canvas.width, srcH = canvas.height;
   const needScale = width !== srcW || height !== srcH;
   const encCanvas = needScale ? document.createElement('canvas') : canvas;
   if (needScale) { encCanvas.width = width; encCanvas.height = height; }
-  const encCtx = needScale ? encCanvas.getContext('2d') : null;
-  if (needScale && !encCtx) throw new Error('无法创建缩放画布');
+  const encCtx = encCanvas.getContext('2d', needScale ? { willReadFrequently: true } : undefined);
+  if (!encCtx) throw new Error('无法读取导出画布像素');
   if (needScale) renderLogAppend('SCALE', '合成帧 ' + srcW + '×' + srcH + ' → 编码 ' + width + '×' + height, 'dim');
 
   const bitrate = proresBitrateFor(profile, width, height, fr);
@@ -12652,7 +12662,7 @@ async function exportVideoProRes(
     target,
   });
   let encodedBytes = 0;
-  const videoSource = new mb.CanvasSource(encCanvas, {
+  const videoSource = new mb.VideoSampleSource({
     codec: 'prores',
     fullCodecString: profile.fourcc,
     bitrate,
@@ -12679,13 +12689,26 @@ async function exportVideoProRes(
       const animFrame = animFrameOf(i);
       await ensureSeqDecoded(Math.round(animFrame));
       await renderFrame(animFrame);
-      if (encCtx) {
+      if (needScale) {
         /* 先清屏再缩放:透明帧若直接 drawImage(source-over) 会与上一帧残留叠加出残影 */
         encCtx.clearRect(0, 0, width, height);
         encCtx.drawImage(canvas, 0, 0, width, height);
       }
-      /* 时间戳单位是秒(mediabunny 与 WebCodecs 的微秒不同);duration 用于时间轴对齐 */
-      await videoSource.add(i / fr, 1 / fr);
+      /* 读未预乘 RGBA(不透明导出背景已铺满,alpha 恒 255)并包成样本;
+       * 时间戳单位是秒(mediabunny 与 WebCodecs 的微秒不同),duration 用于时间轴对齐 */
+      const rgba = encCtx.getImageData(0, 0, width, height);
+      const frameSample = new mb.VideoSample(rgba.data, {
+        format: 'RGBA',
+        codedWidth: width,
+        codedHeight: height,
+        timestamp: i / fr,
+        duration: 1 / fr,
+      });
+      try {
+        await videoSource.add(frameSample);
+      } finally {
+        frameSample.close();
+      }
       const done = i + 1;
       if (done < totalFrames && (done <= 2 || done % 6 === 0)) {
         onProgress(Math.min(99, Math.round((done / totalFrames) * 99)),
