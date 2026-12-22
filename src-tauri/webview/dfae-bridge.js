@@ -210,6 +210,16 @@
     }
   };
 
+  /* Android 更新检查:由 Rust 侧的原生 HTTP 读 GitCode 静态清单(不走 WebView fetch,
+   * 所以没有 CORS 问题,也不吃 api.gitcode.com 匿名配额)。返回形状与 Electron 的
+   * window.dfaeDesktop.checkUpdate() 一致,src/update-check.ts 不需要按平台分叉。
+   * 只给移动端挂:Windows Tauri 壳当前没有这条原生实现,update-check 会继续走渲染层 fetch。 */
+  if (window.__DFAE_MOBILE__) {
+    desktop.checkUpdate = function () {
+      return call('dfae_check_update');
+    };
+  }
+
   /*
    * <a download> 拦截。
    * src/main.ts 的兜底路径(关掉自动保存、或文件超过 IPC 直存上限)会走 downloadBlob 造一个
@@ -242,6 +252,130 @@
   });
   Object.defineProperty(window, 'dfaeDesktop', {
     value: desktop,
+    writable: false,
+    configurable: false,
+    enumerable: true
+  });
+
+  /* --------------------------------------------------------------------------
+   * QQ 邮箱验证码登录 / 授权云控(Android / Tauri)
+   * 与 Electron 的 preload dfaeAuth 保持同签名;手机端直接 fetch 云端 Worker,
+   * 会话保存在 WebView localStorage(桌面 Electron 仍由主进程安全存储)。
+   * 手机端没有"卸载软件"能力:uninstall 返回失败,页面也会按移动端隐藏按钮。
+   * ------------------------------------------------------------------------ */
+  var AUTH_API_BASE = 'https://auth.tfr-studio.top';
+  var AUTH_STATE_KEY = 'dfae.auth.state.v1';
+  function readAuthState() {
+    try { var raw = JSON.parse(localStorage.getItem(AUTH_STATE_KEY) || '{}'); return raw && typeof raw === 'object' ? raw : {}; }
+    catch (e) { return {}; }
+  }
+  function writeAuthState(state) {
+    try { localStorage.setItem(AUTH_STATE_KEY, JSON.stringify(state || {})); } catch (e) { /* 存储不可用时仅本次会话 */ }
+  }
+  function authDeviceId() {
+    var state = readAuthState();
+    if (!state.deviceId) {
+      state.deviceId = 'm-' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+      writeAuthState(state);
+    }
+    return state.deviceId;
+  }
+  function authPost(path, body) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 60000) : null;
+    var opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) };
+    if (ctrl) opts.signal = ctrl.signal;
+    return fetch(AUTH_API_BASE + path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok || data.ok === false) {
+          var err = new Error(data.error || ('HTTP ' + res.status));
+          err.status = res.status;
+          err.data = data;
+          throw err;
+        }
+        return data;
+      });
+    }).then(function (data) {
+      if (timer) clearTimeout(timer);
+      return data;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
+  function authError(err, fallback) {
+    var data = (err && err.data) || {};
+    var status = (err && err.status) || 0;
+    return {
+      ok: false,
+      status: status,
+      network: !status,
+      code: data.code || '',
+      locked: data.locked === true || status === 423,
+      reason: data.reason || '',
+      error: status ? (data.error || err.message || fallback) : ('无法连接验证服务：' + ((err && err.message) || '网络错误'))
+    };
+  }
+  var auth = {
+    isDesktop: true,
+    sendCode: function (email) {
+      var normalized = String(email == null ? '' : email).trim().toLowerCase();
+      return authPost('/api/send-code', { email: normalized, deviceId: authDeviceId() }).then(function (data) {
+        return { ok: true, message: data.message || '验证码已发送，请查收邮箱', expiresIn: data.expiresIn || 600, devCode: data.devCode || '' };
+      }).catch(function (err) {
+        return authError(err, '验证码发送失败');
+      });
+    },
+    verifyCode: function (email, code) {
+      var normalized = String(email == null ? '' : email).trim().toLowerCase();
+      var c = String(code == null ? '' : code).trim();
+      return authPost('/api/verify-code', { email: normalized, code: c, deviceId: authDeviceId() }).then(function (data) {
+        var state = readAuthState();
+        state.token = data.token;
+        state.email = data.email || normalized;
+        state.qq = data.qq || '';
+        writeAuthState(state);
+        return { ok: true, email: state.email, qq: state.qq, status: 'active' };
+      }).catch(function (err) {
+        return authError(err, '登录失败');
+      });
+    },
+    getSession: function () {
+      var state = readAuthState();
+      return Promise.resolve(state.token ? { email: state.email || '', qq: state.qq || '' } : null);
+    },
+    check: function () {
+      var state = readAuthState();
+      if (!state.token) return Promise.resolve({ ok: false, code: 'NO_SESSION', error: '尚未登录' });
+      return authPost('/api/check', { token: state.token, deviceId: authDeviceId() }).then(function (data) {
+        return { ok: true, email: data.email || state.email, qq: data.qq || state.qq || '', status: 'active' };
+      }).catch(function (err) {
+        var info = authError(err, '授权校验失败');
+        if (info.locked) { info.email = state.email || ''; return info; }
+        if (info.status === 401 || info.status === 403 || info.code === 'INVALID_SESSION') {
+          state.token = '';
+          state.email = '';
+          state.qq = '';
+          writeAuthState(state);
+          info.code = 'INVALID_SESSION';
+        }
+        return info;
+      });
+    },
+    logout: function () {
+      var state = readAuthState();
+      var token = state.token || '';
+      var clear = function () { state.token = ''; state.email = ''; state.qq = ''; writeAuthState(state); return { ok: true }; };
+      if (!token) return Promise.resolve(clear());
+      return authPost('/api/logout', { token: token }).catch(function () {}).then(clear);
+    },
+    /* 手机端不提供卸载按钮;即使被调用也只返回失败,不执行任何破坏动作。 */
+    uninstall: function () {
+      return Promise.resolve({ ok: false, error: '当前平台不支持一键卸载' });
+    }
+  };
+  Object.defineProperty(window, 'dfaeAuth', {
+    value: auth,
     writable: false,
     configurable: false,
     enumerable: true

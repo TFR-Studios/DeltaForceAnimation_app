@@ -46,6 +46,14 @@ import { checkForUpdate, type Platform } from './update-check';
 /* 动态页里的 <select> 不会被首屏 ui-upgrade 扫到,这里自己升级(原生元素仍是数据源)。 */
 import { upgradeSelects } from './ui-upgrade';
 import { applyTheme, currentTheme, type DfTheme } from './ui-theme';
+/* 用户协议:本页只负责「回看」入口,协议门禁与同意状态都在 src/agreement.ts。 */
+import { openUserAgreement } from './agreement';
+import {
+  AI_BALL_PREFS_EVENT,
+  readAIBallPrefs,
+  resetAIBallPrefs,
+  saveAIBallPrefs,
+} from './ai-ball-prefs';
 
 /* ---------------------------------------------------------------------------
  * 一、主进程桥的契约(与 electron/preload.cjs、src-tauri/webview/dfae-bridge.js 一致)
@@ -90,10 +98,19 @@ type LogsBridge = {
   info?: () => Promise<{ dir?: string; file?: string } | null>;
 };
 
+type AuthSessionInfo = { email?: string; qq?: string };
+
+type AuthBridge = {
+  isDesktop?: boolean;
+  getSession?: () => Promise<AuthSessionInfo | null>;
+  logout?: () => Promise<unknown>;
+};
+
 type WinExtras = {
   dfaeDesktop?: DesktopBridge;
   dfaeDownloads?: DownloadsBridge;
   dfaeLogs?: LogsBridge;
+  dfaeAuth?: AuthBridge;
   __DFAE_MOBILE__?: boolean;
 };
 
@@ -380,6 +397,32 @@ const SHELL = [
   '      </div>',
   '    </section>',
 
+  /* ---------- 2b. AI 素材助手(仅桌面端有悬浮球) ---------- */
+  '    <section class="settings-card" data-role="aiCard" aria-labelledby="settingsGroupAI" hidden>',
+  '      <h2 class="settings-card-title" id="settingsGroupAI">AI 素材助手</h2>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">悬浮球</span>',
+  '        <span class="settings-desc">右键悬浮球可隐藏；拖动可换位置，拖面板边角可缩放窗口</span>',
+  '        <div class="settings-ctl">',
+  '          <span class="settings-value" data-role="aiBallState" role="status" aria-live="polite">显示中</span>',
+  '          <button type="button" class="settings-btn" data-role="aiBallToggle" title="隐藏或重新显示 AI 素材助手悬浮球">隐藏悬浮球</button>',
+  '        </div>',
+  '      </div>',
+  '    </section>',
+
+  /* ---------- 2c. 账号(仅桌面端有 QQ 邮箱登录桥时显示) ---------- */
+  '    <section class="settings-card" data-role="accountCard" aria-labelledby="settingsGroupAccount" hidden>',
+  '      <h2 class="settings-card-title" id="settingsGroupAccount">账号</h2>',
+  '      <div class="settings-row">',
+  '        <span class="settings-label">QQ 邮箱</span>',
+  '        <span class="settings-desc">用于登录与授权校验；管理员可按账号锁定</span>',
+  '        <div class="settings-ctl">',
+  '          <span class="settings-value" data-role="accountEmail" role="status" aria-live="polite">读取中…</span>',
+  '          <button type="button" class="settings-btn" data-role="accountLogout" title="退出当前 QQ 邮箱账号">退出登录</button>',
+  '        </div>',
+  '      </div>',
+  '    </section>',
+
   /* ---------- 3. 下载(只有桌面壳有"每次导出询问位置"这条能力) ---------- */
   '    <section class="settings-card" data-role="downloadCard" aria-labelledby="settingsGroupDownload">',
   '      <h2 class="settings-card-title" id="settingsGroupDownload">下载</h2>',
@@ -449,6 +492,14 @@ const SHELL = [
   '        <span class="settings-label">许可与素材</span>',
   '        <span class="settings-desc">编辑器代码 GPL-3.0;动画素材版权归原游戏所有,不在 GPL 授权内</span>',
   '        <p class="settings-hint">动画由人工使用 AE 制作,未使用 AI</p>',
+  '      </div>',
+  /* 用户协议:首次启动已确认过;这里随时可以回看当前版本,不再要求重新输入确认句。 */
+  '      <div class="settings-row">',
+  '        <span class="settings-label">用户协议</span>',
+  '        <span class="settings-desc">使用前需滑动阅读并输入确认句;协议版本更新后会再次提示</span>',
+  '        <div class="settings-ctl">',
+  '          <button type="button" class="settings-btn" data-role="openAgreement" title="重新查看当前版本的用户协议">查看协议</button>',
+  '        </div>',
   '      </div>',
   '    </section>',
 
@@ -611,6 +662,74 @@ function createPage(host: HTMLElement): PageController {
   const deviceStatusEl = pick<HTMLElement>('deviceStatus');
   const copyDeviceBtn = pick<HTMLButtonElement>('copyDevice');
   const copyDeviceText = pick<HTMLElement>('copyDeviceText');
+  const openAgreementBtn = pick<HTMLButtonElement>('openAgreement');
+  openAgreementBtn.addEventListener('click', () => openUserAgreement('review'));
+
+  /* ---------- AI 素材助手悬浮球:隐藏后从这里重新显示 ---------- */
+  const aiCard = pick<HTMLElement>('aiCard');
+  const aiBallState = pick<HTMLElement>('aiBallState');
+  const aiBallToggle = pick<HTMLButtonElement>('aiBallToggle');
+  const aiBridge = (window as unknown as { dfaeAI?: { isDesktop?: boolean } }).dfaeAI;
+  const hasAiBall = !!(aiBridge && aiBridge.isDesktop === true);
+  aiCard.hidden = !hasAiBall;
+  function syncAiBallRow(): void {
+    if (!hasAiBall) return;
+    const hidden = readAIBallPrefs().hidden;
+    aiBallState.textContent = hidden ? '已隐藏' : '显示中';
+    aiBallState.dataset.state = hidden ? 'hidden' : 'visible';
+    aiBallToggle.textContent = hidden ? '重新显示' : '隐藏悬浮球';
+    aiBallToggle.title = hidden
+      ? '在窗口里重新显示 AI 素材助手悬浮球'
+      : '隐藏 AI 素材助手悬浮球（可随时在这里恢复）';
+  }
+  function onAiBallPrefsChanged(): void {
+    syncAiBallRow();
+  }
+  if (hasAiBall) {
+    syncAiBallRow();
+    window.addEventListener(AI_BALL_PREFS_EVENT, onAiBallPrefsChanged);
+    aiBallToggle.addEventListener('click', () => {
+      const nextHidden = !readAIBallPrefs().hidden;
+      saveAIBallPrefs({ hidden: nextHidden });
+      setResult(nextHidden ? '已隐藏 AI 悬浮球，可随时在这里重新显示' : '已重新显示 AI 悬浮球', 'ok');
+    });
+  }
+
+  /* ---------- 账号:显示当前登录邮箱,支持退出登录 ---------- */
+  const accountCard = pick<HTMLElement>('accountCard');
+  const accountEmail = pick<HTMLElement>('accountEmail');
+  const accountLogout = pick<HTMLButtonElement>('accountLogout');
+  const authBridge = win.dfaeAuth;
+  const hasAuth = !!(authBridge && authBridge.isDesktop === true && typeof authBridge.getSession === 'function' && typeof authBridge.logout === 'function');
+  let authDisposed = false;
+  accountCard.hidden = !hasAuth;
+  function syncAccountRow(): void {
+    if (!hasAuth || !authBridge || typeof authBridge.getSession !== 'function') return;
+    void authBridge.getSession().then((session) => {
+      if (authDisposed) return;
+      if (session && session.email) {
+        accountEmail.textContent = session.email + (session.qq ? '（QQ ' + session.qq + '）' : '');
+      } else {
+        accountEmail.textContent = '未登录';
+      }
+    }).catch(() => { if (!authDisposed) accountEmail.textContent = '读取失败'; });
+  }
+  if (hasAuth && authBridge && typeof authBridge.logout === 'function') {
+    syncAccountRow();
+    window.addEventListener('dfae:auth-ok', syncAccountRow);
+    accountLogout.addEventListener('click', () => {
+      accountLogout.disabled = true;
+      accountLogout.textContent = '退出中…';
+      void authBridge.logout!().catch(() => {}).then(() => {
+        if (authDisposed) return;
+        accountLogout.disabled = false;
+        accountLogout.textContent = '退出登录';
+        syncAccountRow();
+        setResult('已退出登录，请重新登录', 'ok');
+        try { window.dispatchEvent(new Event('dfae:auth-logout')); } catch { /* 忽略 */ }
+      });
+    });
+  }
 
   let promptSwitch: Switch | null = null;
 
@@ -717,6 +836,10 @@ function createPage(host: HTMLElement): PageController {
     if (!mobileShell) applyRailExpanded(false);
     applyTheme('dark');
     syncAll();
+    if (hasAiBall) {
+      resetAIBallPrefs();
+      syncAiBallRow();
+    }
     const downloads = win.dfaeDownloads;
     if (promptSwitch && downloads && typeof downloads.setPromptOnSave === 'function') {
       try {
@@ -1189,10 +1312,13 @@ function createPage(host: HTMLElement): PageController {
       themeObserver.disconnect();
       hostObserver.disconnect();
       offSettings();
+      window.removeEventListener(AI_BALL_PREFS_EVENT, onAiBallPrefsChanged);
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('orientationchange', onViewportChange);
       if (window.visualViewport) window.visualViewport.removeEventListener('resize', onViewportChange);
       if (rendererSelect) rendererSelect.removeEventListener('change', onViewportChange);
+      authDisposed = true;
+      window.removeEventListener('dfae:auth-ok', syncAccountRow);
       promptSwitch = null;
     },
   };

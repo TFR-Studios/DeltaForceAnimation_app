@@ -1,0 +1,33 @@
+name = "tfr-auth"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# 自定义域名：客户端默认连 https://auth.tfr-studio.top
+routes = [
+  { pattern = "auth.tfr-studio.top", custom_domain = true }
+]
+
+# 创建 KV：npx wrangler kv namespace create AUTH_KV
+# 把返回的 id / preview_id 填到下面
+[[kv_namespaces]]
+binding = "AUTH_KV"
+id = "d48b21aa270e4a33a946e1095c200e0b"
+
+# Cloudflare Email Sending（Workers Free 只能发给已验证的目标地址；
+# 正式向任意 QQ 邮箱发信请用 Resend / Brevo 免费额度，或升级 Workers Paid）
+[[send_email]]
+name = "EMAIL"
+
+[vars]
+# 发件地址：必须在 Resend / Brevo 后台验证过 tfr-studio.top 域名
+MAIL_FROM_ADDRESS = "login@tfr-studio.top"
+MAIL_FROM_NAME = "TFR Studio"
+# 只允许这些邮箱域名登录；留空或写 * 表示不限制（不推荐）
+ALLOWED_EMAIL_DOMAINS = "qq.com,foxmail.com"
+# 正式环境保持 false；本地调试可改成 true，接口会直接返回 devCode 且不真的发信
+DEV_MODE = "false"
+
+# 密钥用 wrangler secret put 设置，不要写进本文件：
+#   RESEND_API_KEY 或 BREVO_API_KEY
+#   ADMIN_TOKEN
+# 也可以显式指定 MAIL_PROVIDER = "resend" | "brevo" | "debug"

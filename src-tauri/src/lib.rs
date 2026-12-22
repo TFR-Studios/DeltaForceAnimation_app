@@ -24,6 +24,10 @@
 mod downloads;
 mod ipc;
 mod platform;
+/* 更新检查:静态清单转换纯逻辑(宿主机可单测);Android 的 JNI 原生 HTTP 只在移动端编译。 */
+mod update_manifest;
+#[cfg(target_os = "android")]
+mod update_probe;
 /* 「保存到相册」:只有 Android 有 MediaStore,别的平台连这个模块都不编译。 */
 #[cfg(target_os = "android")]
 mod mediastore;
@@ -136,6 +140,8 @@ pub fn run() {
             ipc::dfae_downloads_remove,
             ipc::dfae_downloads_reveal,
             ipc::dfae_downloads_open,
+            /* Android 更新检查:原生 GET GitCode 静态清单(不走 WebView CORS / 匿名 API 配额) */
+            ipc::dfae_check_update,
             /* 桥接层落位回执:只由注入的脚本调用,前端不感知 */
             ipc::dfae_bridge_ready,
         ])

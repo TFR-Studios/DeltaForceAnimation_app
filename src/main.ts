@@ -62,7 +62,15 @@ import './style.css';
  * 直接砸掉安卓系统 WebView(详见文件末尾 boot 与 ui-upgrade 的说明)。
  * 颜色令牌仍然只在 style.css 里,这两个模块不定义任何色值。 */
 import { fluentReady, upgradeButtons, upgradeSelects, upgradeSwitches } from './ui-upgrade';
-import { initThemeAndSwitch } from './ui-theme';
+import { initThemeAndSwitch, applyTheme } from './ui-theme';
+import {
+  initAIAppActions,
+  onAIAppAction,
+  openAIAppLinkTarget,
+  AI_APP_LINK_EVENT,
+  type AIAppActionPayload,
+  type AIAppActionResult,
+} from './ai-app-actions';
 /* 移动端外壳与触屏手势。非触屏设备上它什么都没做(见 src/mobile.ts 的判定),
  * 所以桌面端的行为与样式与本模块无关。 */
 import { initMobileUI } from './mobile';
@@ -78,6 +86,11 @@ import { initAppShell } from './start-screen';
 /* 日志:采集 console / 未捕获异常 / 状态栏与关键业务事件,桌面版由主进程落盘。
  * 模块自身不 import 本文件,所以这里只是单向依赖,不会成环(见 src/logs.ts)。 */
 import { initLogs, logs } from './logs';
+/* 用户协议门禁:首次启动 / 协议版本更新后,加载层收起时弹出全屏协议,必须滑到底并
+ * 输入确认句才放行(实现与文案见 src/agreement.ts / src/agreement-content.ts)。 */
+import { initUserAgreement } from './agreement';
+/* QQ 邮箱验证码登录门禁:桌面端在协议通过后要求登录,并定时向服务端校验锁定状态。 */
+import { initAuthGate } from './auth-gate';
 /* 开发者日志:原始 console / 网络 / 业务事件流。只在日志页的「开发者日志」里展示,
  * 与用户日志的写盘通道完全分开(见 src/devlog.ts)。 */
 import { devEvent } from './devlog';
@@ -172,6 +185,89 @@ function boot(): void {
 initLogs();
 /* 滑杆防误触要在任何面板渲染之前装上:它是文档级委托,晚装只是白给一段可误触的时间。 */
 installRangeTouchGuard();
+/* 协议浮层此时只建 DOM 并等 dfae:app-shown 事件;不在任何面板或加载层之前抢焦点。 */
+initUserAgreement();
+initAuthGate();
+initAIAppActions();
+
+/* AI 软件动作统一走真实页面 / 播放控件,不在主进程里伪造界面状态。
+ * 页面级动作由 audio / icons 模块注册 link handler 真正执行,并等待其返回结果。 */
+function navigateForAI(page: string): void {
+  if (page === 'downloads') { void openDownloads(); return; }
+  window.dispatchEvent(new CustomEvent('dfae:navigate', { detail: page }));
+}
+
+function pageLabelForAI(page: string): string {
+  if (page === 'icons') return '图片提取';
+  if (page === 'editor') return '动画编辑器';
+  if (page === 'image') return '图片编辑器';
+  if (page === 'audio') return '音频提取';
+  if (page === 'settings') return '设置';
+  if (page === 'logs') return '日志';
+  if (page === 'downloads') return '下载列表';
+  return '主页';
+}
+
+onAIAppAction('navigate', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  const allowed = new Set(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'settings']);
+  if (!payload.page || !allowed.has(payload.page)) return { ok: false, message: '目标页面不存在或当前构建不提供' };
+  navigateForAI(payload.page);
+  return { ok: true, message: '已打开' + pageLabelForAI(payload.page), page: payload.page };
+});
+
+onAIAppAction('play_pause', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  navigateForAI('editor');
+  if (!anim) return { ok: false, message: '动画尚未载入完成，请稍后重试' };
+  const wantsPlay = typeof payload.play === 'boolean' ? payload.play : !!anim.isPaused;
+  if (wantsPlay === !!anim.isPaused) btnPlay.click();
+  return { ok: true, message: wantsPlay ? '已开始播放动画' : '已暂停动画', page: 'editor', playing: wantsPlay };
+});
+
+onAIAppAction('list_animations', async (): Promise<AIAppActionResult> => {
+  const animations = ANIMATIONS.map((a) => ({ key: a.key, label: a.label, no: a.no, active: a.key === currentAnimKey }));
+  return { ok: true, message: '共 ' + animations.length + ' 套动画', animations };
+});
+
+onAIAppAction('switch_animation', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  const key = String(payload.key || '').trim();
+  const lower = key.toLowerCase();
+  const def = ANIMATIONS.find((a) => a.key === key || a.label === key || String(a.no) === key)
+    || ANIMATIONS.find((a) => a.key.toLowerCase() === lower || a.label.toLowerCase() === lower);
+  if (!def) return { ok: false, message: '未找到这套动画，请先调用 perform_app_action 的 list_animations 查看可用 key' };
+  navigateForAI('editor');
+  await switchAnimation(def.key);
+  return { ok: true, message: '已切换到「' + def.label + '」', page: 'editor', animation: def.key };
+});
+
+onAIAppAction('set_theme', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  if (payload.theme !== 'light' && payload.theme !== 'dark') return { ok: false, message: '主题只支持 light 或 dark' };
+  applyTheme(payload.theme);
+  return { ok: true, message: payload.theme === 'dark' ? '已切换为深色主题' : '已切换为浅色主题', theme: payload.theme };
+});
+
+onAIAppAction('preview_audio', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  const id = String(payload.id || '').trim();
+  if (!id) return { ok: false, message: '缺少音频 id' };
+  navigateForAI('audio');
+  return openAIAppLinkTarget({ kind: 'audio', id, play: payload.play !== false });
+});
+
+onAIAppAction('preview_image', async (payload: AIAppActionPayload): Promise<AIAppActionResult> => {
+  const id = String(payload.id || '').trim();
+  if (!id) return { ok: false, message: '缺少图片 id' };
+  navigateForAI('icons');
+  return openAIAppLinkTarget({ kind: 'image', id });
+});
+
+window.addEventListener(AI_APP_LINK_EVENT, (event) => {
+  const detail = (event as CustomEvent<{ kind?: 'audio' | 'image' | 'page'; id?: string; play?: boolean }>).detail;
+  if (!detail || !detail.kind || !detail.id) return;
+  navigateForAI(detail.kind === 'audio' ? 'audio' : detail.kind === 'image' ? 'icons' : detail.id);
+  if (detail.kind === 'page') return;
+  void openAIAppLinkTarget({ kind: detail.kind, id: detail.id, play: detail.play !== false }).then((result) => {
+    if (!result.ok) { try { setStatus('AI 链接打开失败：' + result.message, true); } catch { /* 界面状态条不可用时忽略 */ } }
+  });
+});
 
 
 /* ---------- 启动加载界面 ----------
@@ -220,6 +316,9 @@ function hideAppLoading(pct = 100) {
   /* 界面已经接管:告诉 index.html 的内联看门狗不必再弹兼容说明。 */
   (window as unknown as { __DFAE_READY__?: boolean }).__DFAE_READY__ = true;
   document.getElementById('dfae-boot-fail')?.remove();
+  /* 加载层开始淡出的同一刻通知协议浮层:未同意当前版本协议就弹出确认门禁。
+   * 用 Event 而不是依赖 CustomEvent 构造器,旧 WebView 上更稳。 */
+  try { window.dispatchEvent(new Event('dfae:app-shown')); } catch { /* 忽略 */ }
   const el = document.getElementById('app-loading');
   if (el) {
     el.classList.add('is-hidden');
@@ -15676,6 +15775,16 @@ const appShell = initAppShell({
   },
 });
 void appShell;
+
+/* ==================== AI 素材助手悬浮球(仅桌面 Electron) ====================
+ * 主进程在 preload 里注入 window.dfaeAI(自检 / 布局审计模式不注入)。模块按需
+ * 动态加载,网页版与手机端不会下载这份代码;初始化失败只记告警,不影响编辑器。 */
+const aiBridge: any = (window as any).dfaeAI;
+if (!IS_MOBILE && aiBridge && aiBridge.isDesktop === true) {
+  void import('./ai-assistant')
+    .then((m) => m.initAIAssistant(aiBridge))
+    .catch((err: unknown) => console.warn('[AI] 悬浮球初始化失败:', err));
+}
 }
 
 /* 组件库就绪 → 升级骨架控件 → 启动模块体。三者顺序不能换(理由见 boot 的注释)。

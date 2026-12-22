@@ -573,8 +573,11 @@ select::-ms-expand { display: none; }
 /* 弹层:fixed 定位由 JS 写 left/top,这里只管皮 —— 与画廊 / 导出浮层同一套令牌 */
 .df-select-pop {
   position: fixed;
-  z-index: 500;
+  /* 自绘下拉是用户正在操作的临时浮层:必须高于 AI 悬浮球 / 面板(8500)与右键菜单(8600),
+   * 否则面板压在选项上时,点选项会穿透去点面板;仍低于更新提示(8800)与导出 / 加载浮层(9000+)。 */
+  z-index: 8700;
   min-width: 136px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   color: var(--text);
   background: var(--surface-3);
@@ -600,6 +603,8 @@ select::-ms-expand { display: none; }
   gap: 2px;
 }
 .df-select-opt {
+  /* flex 列里默认 flex-shrink:1,选项超过 max-height 时会被压扁而不是滚动;固定不收缩。 */
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -5089,4 +5094,3 @@ html[data-rail='collapsed']:not([data-ui='mobile']) .rail-item::part(content) { 
   padding-right: 26px;
   font-size: 12px;
 }
-

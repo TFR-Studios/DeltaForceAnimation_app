@@ -51,6 +51,31 @@ pub fn dfae_bridge_ready() {
     BRIDGE_READY.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/* ---------------------------------------------------------------------------
+ * Android 更新检查(对应 Electron 主进程的 dfae:check-update)
+ *
+ * 前端 update-check.ts 调 window.dfaeDesktop.checkUpdate() —— Electron 与 Android 返回形状一致:
+ *   { ok:true, source:'gitcode'|'github', label, release } 或 { ok:false, tried:[...] }
+ * Android 上由 Rust/JNI 走系统 HttpURLConnection 发请求:WebView 的 CORS 拦不到、静态清单不吃
+ * api.gitcode.com 的匿名配额。顺序见 update_probe.rs:GitCode 静态清单 → GitCode API → GitHub API。
+ * 耗时网络调用放进 spawn_blocking,界面线程不阻塞。其它 Tauri 目标(仅开发用)不启用这条通道。
+ * ------------------------------------------------------------------------- */
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn dfae_check_update<R: Runtime>(app: AppHandle<R>) -> Value {
+    let current = app.package_info().version.to_string();
+    match tauri::async_runtime::spawn_blocking(move || crate::update_probe::check_update(&current)).await {
+        Ok(v) => v,
+        Err(e) => json!({ "ok": false, "tried": [format!("Android 更新检查线程失败: {e}")] }),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+pub async fn dfae_check_update() -> Value {
+    json!({ "ok": false, "tried": ["Tauri 更新检查仅在 Android 上启用"] })
+}
+
 /*
  * 取下载历史控制器。
  * 刻意返回借用而不是 tauri::State:State<'_, T> 里的匿名生命周期在 helper 函数上会与

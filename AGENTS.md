@@ -39,6 +39,9 @@ src/                  前端全部逻辑,14 个 .ts 约 24k 行
   settings-page.ts/.css  设置页(#viewSettings,首次进入才加载):导出默认值 / 主题 / 侧栏 / 更新 / 诊断
   prefs.ts / export-threads.ts  用户设置存取(localStorage 单一来源)+ 导出并发度(核数·内存 → 流水线路数)
   window-frame.ts/.css  无边框窗口控件 + 顶栏拖动区;仅 Electron 桌面,浏览器 / 手机零副作用
+  ai-assistant.ts/.css  AI 素材助手悬浮球(仅桌面 Electron,按需动态加载):对话 / 工具轨迹 / API 与 MCP 设置
+  ai-ball-prefs.ts     AI 悬浮球位置 / 大小 / 隐藏 / 面板尺寸偏好(localStorage 唯一读写点与同步事件)
+  ai-app-actions.ts    AI 软件动作桥:dfae:// 链接解析(parseAIAppLink)、onAIAppAction/onAIAppLink 注册与 ACK
   ui-upgrade.ts       Fluent 组件注册与骨架控件升级;导出 fluentReady,main.ts 的模块体等它兑现后再跑
   avi-frame.ts        透明 AVI 的帧编码(BGRA + 自下而上 + alpha 直通);纯函数,check-avi-alpha.mjs 直接测
   legacy-shim.ts      老内核补丁(replaceChildren / Promise.allSettled / ElementInternals.shadowRoot),必须排在所有 import 之前
@@ -47,8 +50,12 @@ src/                  前端全部逻辑,14 个 .ts 约 24k 行
 electron/             Windows 壳
   main.cjs            127.0.0.1 随机端口静态服务、窗口/菜单/单实例、下载接管、自检/审计开关、IPC
   preload.cjs         contextBridge 暴露 dfaeDesktop / dfaeDownloads / dfaeLogs / dfaeAudio / dfaeIcons / dfaeWindow
+                      (桌面正式运行还暴露 dfaeAI;--smoke / --measure 模式不注入,避免影响旧回归)
   downloads.cjs       下载列表与历史(命名、清单、对账找回、重命名)
   logs.cjs            <userData>/logs/dfae.log(JSONL,2MB 轮转一代)
+  ai.cjs              AI 配置与脱敏(<userData>/ai-assistant.json)、MCP 生命周期、OpenAI 兼容 /chat/completions 工具循环
+  mcp-server.cjs      7 个 MCP 工具的共享运行时 + 仅回环的 Streamable HTTP JSON-RPC 服务(默认 127.0.0.1:38175/mcp)
+  help-kb.cjs         内置软件功能答疑知识库(15 条)与 searchHelp 检索
   smoke.cjs measure.cjs  自检(--smoke)与布局审计(--measure)
   audio/ icons/      **本机专属**(不进公开仓库):pak 解包与素材提取(icons = 图标 sprite + Texture2D 图片索引/解码),由 main.cjs 的 optionalRequire 可选加载
 src-tauri/            Android / Tauri 壳(Rust);gen/android 已提交,含锁横屏与权限定制
@@ -57,7 +64,7 @@ posters/              画廊封面
 tools/                239 项(215 个 *.mjs、79 个 verify-*);一次性排障占多数,头部标「常驻」的才是回归套件
 build/                打包输入(icon.ico / icon.png / splash.bmp / installer.nsh),必须提交
 scripts/              dev-app / bump-version / check-version / clean-release / dfae-cli(管理工具) / publish-to-gitcode
-docs/                 FEATURES.md + 每版 RELEASE_NOTES_v<ver>.md
+docs/                 FEATURES.md + AI_MCP.md + 每版 RELEASE_NOTES_v<ver>.md
 *.bat                 双击入口;界面文案不要写进 .bat,统一放 scripts/dfae-cli.mjs
 README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 ```
@@ -69,11 +76,12 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - 需要产品定位、用户或成功标准 -> [PRODUCT.md](PRODUCT.md)
 - 写发版说明、核对安装包文件名 -> [docs/RELEASE_NOTES_v1.1.4.md](docs/RELEASE_NOTES_v1.1.4.md)(最新一版的格式与产物命名)
 - 加「发送诊断数据」、评估上报端点 -> [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)(诊断包契约、三端交付通道、安卓 MediaStore 集合限制、无服务器接收端选型)
+- 改 AI 悬浮球、MCP 工具、OpenAI 兼容对话或密钥存储 -> [docs/AI_MCP.md](docs/AI_MCP.md)(工具清单、MCP 握手/鉴权、配置脱敏、测试入口)
 
 ## Commands
 - Node ≥ 20(仓库 `.nvmrc` = 22);首次 `npm install`(仓库没有 CI,不需要 `npm ci`)。
 - `npm run build` = `tsc && vite build`(类型检查 + 产物);只做类型检查用 `npx tsc --noEmit`。
-- `npm run app:dev` 开发模式(vite dev server + Electron,HMR);`npm run dev` 只起浏览器版(固定 5173,占用时顺延)。
+- `npm run app:dev` 开发模式(vite dev server + Electron,HMR;`electron/` 下 `.cjs`/`.js`/`.mjs` 变化会自动重启 Electron,避免只热更渲染进程、新 preload 调新 IPC 时报 `No handler registered`);`npm run dev` 只起浏览器版(固定 5173,占用时顺延)。
 - `npm run app` 重新构建并启动;`npm run app:start` 直接启动,要求 `dist/` 已存在(不重建)。
 - 自检:`npm run app:smoke` / `npm run app:smoke:export`(真跑一次 MP4 导出),报告与截图在 `release/smoke/`,退出码 0 = 全过。打包后的 exe 也接受 `--smoke [--smoke-export=mp4]`。
 - 布局审计:`node tools/measure-ui.mjs`(拉起 Electron --measure,喂极端夹具,退出码 0 = 不变量全过)。
@@ -111,6 +119,9 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - `node tools/check-avi-alpha.mjs` 透明 AVI 帧编码(纯 Node,合成像素):BGRA 通道顺序、DIB 自下而上行序、alpha 直通不预乘(预乘实现会在这条上失败)
 - `node tools/verify-old-kernel-boot.mjs` 旧内核启动守卫(先 `npm run build`,脚本自带静态服务直接吃 dist/):用「摘掉 CSS :state() 与 ElementInternals.shadowRoot」模拟 Chromium 83,分三段断言 —— 门槛退回原生控件 / shadowRoot 补丁让手造 `<fluent-switch>` 不崩 / 门槛被绕过时 try 收住只 warn 且界面照常起来;不注入的 modern 段要求控件仍升级成 Fluent
 - `node tools/verify-bundle-target.mjs` 构建产物语法下限守卫(先 `npm run build`,纯 Node):入口无顶层 await、按 `vite.config.ts` 的 target 能解析、无 `inset` 简写、dvh/color-mix 有兜底
+- `node tools/check-ai-mcp.mjs` AI 助手 / MCP 后端自检(纯 Node,假提取服务 + 假 OpenAI 服务):MCP 握手 / 7 工具(含 perform_app_action 的 list_pages / list_animations)/ 鉴权 / Host 校验、配置脱敏、工具循环、取消与错误映射
+- `node tools/verify-ai-assistant.mjs` AI 悬浮球界面回归(先 `npm run build`,浏览器注入模拟 dfaeAI 桥):开合 / 发送与工具轨迹 / 安全 Markdown / 重试 / 停止 / API 与 MCP 设置(含自定义工具轮数) / 球与面板拖动缩放 / 右键隐藏与主设置页重新显示 / 复制配置 / Esc 焦点 / 深色浅色与窄窗;截图在 `release/ai-assistant/`
+- `node tools/verify-ai-electron.mjs` 真实 Electron 联调(先 `npm run build`,Windows):独立 `--user-data-dir` 启动,验真实 preload 桥、自动启动的 MCP 服务、假 OpenAI 服务的 IPC+工具循环与悬浮球完整链路,自动清理进程与临时目录
 - `node tools/mobile-perf.mjs` 移动端交互性能探针(非断言型)
 
 ## Architecture
@@ -164,6 +175,8 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
   从 GitCode 拉(`card-remote.ts` 的 `loadRemoteImage`,与名片同一条内存 → Cache Storage → raw API → 缩略图链路);
   新增素材跑 `python tools/build-opcard-assets.py`(走 GitCode API,带 429 退避与断点续传缓存 `.cache/opcard-src`)。
 - Electron:`main.cjs` 只监听 127.0.0.1、端口交系统分配,把 `dist/` 当站点根;渲染进程无 Node 能力,IPC 全部具名。不能用 `file://` 代替 —— WebCodecs 安全上下文、`fetch`、HEAD 进度都依赖 http 源。
+- AI 素材助手 / 本地 MCP:`electron/mcp-server.cjs` 的 `createToolRuntime` 是唯一工具定义/执行处,同时喂给 `POST /mcp` 与 `electron/ai.cjs` 的 `/chat/completions` function calling(非流式、90s 超时;工具轮数上限 `api.maxToolRounds` 默认 10、可设 1–50,同一轮多个 `tool_calls` 并行执行且结果按原序回传,轮数用尽后追加一次 `tool_choice:'none'` 的收尾请求,400/422 时回退为不带 tools);工具共 7 个:`get_extraction_status` / `search_*_assets` / `extract_*_assets` / `search_app_help` / `perform_app_action`,只收查询、条目 id 与白名单动作,搜索只读索引、`extract_*` 才写各提取页的导出目录。`perform_app_action` 经 `main.cjs` 的 `performAIAppAction`(30s 超时)→ `dfae:ai-app-action` IPC → preload 事件 → `src/ai-app-actions.ts` → `main.ts` 实际执行并 ACK;动作有 list_pages / list_animations / navigate / preview_audio / preview_image / play_pause / switch_animation / set_theme(切换动画前用 list_animations 查 key)。搜索结果带 `deeplink`(dfae://audio|image/<id>、dfae://page/<id>),悬浮球把 dfae:// 与 http(s) 渲染为可点锚点:内部链接经 `parseAIAppLink` 切页并定位 / 试听素材,外链走 `dfaeDesktop.openExternal`;点任何链接都不关闭悬浮球面板,只在面板内用 `.dfai-link-toast` 给约 2.4 秒的「已跳转:…」提示。**Electron Chromium 126 的 `new URL('dfae://page/settings')` 得到空 hostname、pathname 为 `//page/settings`,所以 `parseAIAppLink` 必须按固定语法正则解析,不能依赖 URL.hostname;这条只有 `verify-ai-electron.mjs` 的真实窗口断言能守住。**MCP HTTP 只监听 `127.0.0.1`,校验 Host 为回环,支持可选 Bearer / `x-api-key` 令牌;端口被占用时顺延 10 个。密钥只存在 `<userData>/ai-assistant.json`,IPC 只回 `hasApiKey`/末四位提示。默认 API 为 DeepSeek(`https://api.deepseek.com` / `deepseek-flash`,旧默认 OpenAI 组合在读取时迁移且保留 Key);设置里的「拉取模型列表」经 `dfae:ai-list-models` 调 `AIService.listModels` 请求 `<base>/models`(`/v1` 404/405 时回退去掉 `/v1`),只回填模型输入、不自动保存。`window.dfaeAI` 仅由 preload 在非 `--smoke`/`--measure` 时注入,`main.ts` 在桌面端动态 import `ai-assistant`;删掉预览/自检环境里的桥时悬浮球不出现。
+- AI 悬浮球偏好全在 `src/ai-ball-prefs.ts`(`dfae.ai.ball.v1`):位置存 right/bottom 并夹在视口内、默认比旧版抬高(状态栏 + 56px),大小/面板宽高可拖拽或设置滑杆调整;悬浮球用 pointer 拖动并区分点击,面板始终按球的位置重新贴靠(接近哪侧就贴哪侧、优先在上方),缩放把手放在远离球的一角;右键菜单可隐藏悬浮球,隐藏后由主设置页的「AI 素材助手」卡片重新显示。
 - 下载历史:清单存 `<userData>/download-history.json`(删软件仍在),文件缺失标 missing,靠相对路径 + 文件名 + 体积找回。
 - 日志:一条采集主线;桌面端主进程写 `<userData>/logs/dfae.log`(JSONL,2MB 轮转一代),网页/手机只留内存。
 - 本机专属模块(音频提取 / 图片提取):前端各自是一个功能模块(platform: 'desktop'),主进程由
@@ -262,6 +275,8 @@ README.md             维护手册:安装、打包、发版、外壳实现、FAQ
 - 不要提交 `dist/`、`release/`、`release-assets*/`、keystore / keystore.properties。
 - 动导出链路(编码族 / 录制 / 封装 / 文件名)必须跑 `verify-mobile-export.mjs` 的 recorder + noaac 用例与 `verify-export-fallback.mjs`;只跑桌面基准不够。
 - 编码期异常一律经 `asVideoEncoderError` / `asAudioEncoderError` 归一后再抛:直接抛 DOMException 会跳过降级链,用户只看到一句 `EncodingError`。
+- **用户协议门禁**(`src/agreement.ts` / `src/agreement.css`):文案、版本号、确认句只在 `src/agreement-content.ts` 里改;条款有实质变化必须提高 `AGREEMENT_VERSION`,旧版本的同意记录会失效并重新要求阅读确认。确认句只在协议正文最末尾出现一次,底部不重复展示、不提供复制按钮,正文禁止选中/复制、输入框拒绝粘贴与拖入。
+- 协议门禁的常驻回归是 `node tools/verify-user-agreement.mjs`(先 `npm run build`)。自动化环境默认跳过门禁:`navigator.webdriver === true` 的浏览器脚本与 Electron `--smoke` / `--measure`(preload 注入 `dfaeTestMode.skipAgreement`);协议回归注入 `window.__DFAE_AGREEMENT_TEST__ = true` 显式要求弹出,其它需要绕过门禁的自动化脚本也照此处理,真实 Electron 联调脚本(`verify-ai-electron.mjs`)则预置当前版本的同意记录。
 
 ## Pitfalls
 - 改 `build/installer.nsh` 后打包报 `Error: warning treated as error`(看不到具体行)→ makensis 开了 `-WX`,最常见的是「install function xxx not referenced」:安装器专用的 Function 必须裹在 `!ifndef BUILD_UNINSTALLER` 里,否则编译卸载脚本那一遍会把它当未引用的安装器函数,警告直接升级成错误。

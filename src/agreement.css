@@ -1,0 +1,435 @@
+/* ============================================================================
+ * 用户协议浮层(src/agreement.css)
+ * ---------------------------------------------------------------------------
+ * 只在 src/agreement.ts 里被 import,样式全部收在 .agr- 前缀下。
+ * 颜色只取 style.css 的语义令牌;控件高度沿用 --h-cta / --h-ctl / --h-sm 三档,
+ * 触屏在 pointer:coarse 下把操作控件抬到 >=38px 命中区。
+ * 浮层层级 10050:高于数据加载 / 画廊 / 导出 / AI 悬浮球(<=9999),
+ * 但低于 index.html 内联的启动失败面板(100000),避免挡住真正的启动事故说明。
+ * ========================================================================== */
+
+.agr-overlay {
+  position: fixed;
+  top: 0; right: 0; bottom: 0; left: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--sp-4) + env(safe-area-inset-top, 0px)) calc(var(--sp-4) + env(safe-area-inset-right, 0px)) calc(var(--sp-4) + env(safe-area-inset-bottom, 0px)) calc(var(--sp-4) + env(safe-area-inset-left, 0px));
+}
+.agr-overlay[hidden] { display: none; }
+
+/* 打开协议期间锁住背后的页面滚动(手机 WebView 上尤其需要,否则滑动协议会带动底页) */
+html.agreement-open,
+html.agreement-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.agr-backdrop {
+  position: absolute;
+  top: 0; right: 0; bottom: 0; left: 0;
+  /* 兜底:没有 color-mix 的旧内核用不透明底,不让正文压在花哨的画面上 */
+  background: var(--bg-deep);
+  background: color-mix(in srgb, var(--bg-deep) 84%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+.agr-dialog,
+.agr-bye {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  overflow: hidden;
+  animation: df-agr-in 200ms var(--ease) both;
+}
+.agr-dialog {
+  width: 780px;
+  max-width: 100%;
+  height: 860px;
+  max-height: 100%;
+}
+.agr-dialog[hidden],
+.agr-bye[hidden],
+.agr-gate[hidden],
+.agr-review[hidden],
+.agr-close[hidden],
+.agr-bye-hint[hidden] { display: none; }
+
+.agr-bye {
+  width: 480px;
+  max-width: 100%;
+  max-height: 100%;
+  padding: var(--sp-6);
+  gap: var(--sp-3);
+  overflow-y: auto;
+}
+
+@keyframes df-agr-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ---------- 头部:标题 / 版本 / 关闭 / 阅读进度 ---------- */
+.agr-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: var(--sp-4) var(--sp-5) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.agr-head-main { min-width: 0; }
+.agr-kicker {
+  margin: 0 0 2px;
+  font-size: 11px;
+  line-height: 1.5;
+  letter-spacing: 0.04em;
+  color: var(--text-3);
+}
+.agr-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  color: var(--text);
+}
+.agr-head-meta {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-top: 2px;
+}
+.agr-ver {
+  display: inline-flex;
+  align-items: center;
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.agr-progress-text {
+  min-width: 56px;
+  text-align: right;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-3);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.agr-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--h-ctl);
+  height: var(--h-ctl);
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.agr-close:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line);
+}
+.agr-close:active {
+  background: var(--surface-3);
+  transform: scale(0.96);
+}
+.agr-progress-track {
+  position: absolute;
+  left: 0; right: 0; bottom: -1px;
+  height: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+.agr-progress-fill {
+  display: block;
+  width: 0%;
+  height: 100%;
+  background: var(--brand);
+  transition: width var(--dur-fast) linear;
+}
+.agr-overlay[data-reached="true"] .agr-progress-fill { background: var(--ok); }
+
+/* ---------- 正文滚动区 ---------- */
+.agr-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: var(--sp-5) var(--sp-6);
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+.agr-body:focus-visible { outline-offset: -2px; }
+.agr-lead {
+  margin: 0 0 var(--sp-4);
+  font-size: 14px;
+  line-height: 1.85;
+  color: var(--text);
+}
+.agr-sec { margin: 0; }
+.agr-sec + .agr-sec { margin-top: var(--sp-4); }
+.agr-sec h3 {
+  margin: 0 0 var(--sp-2);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--text);
+}
+.agr-sec p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.85;
+  color: var(--text-2);
+}
+.agr-sec p + p { margin-top: var(--sp-2); }
+/* 协议最末尾的那句话:只在正文最后出现一次,是整份协议的最后一块内容。
+ * 禁止选中 / 复制(以及长按弹出菜单),用户只能滑到底阅读后在输入框中亲手输入。 */
+.agr-final {
+  margin-top: var(--sp-5);
+  padding: var(--sp-4) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  text-align: center;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.agr-final-label {
+  margin: 0 0 var(--sp-2);
+  font-size: 11.5px;
+  line-height: 1.6;
+  letter-spacing: 0.02em;
+  color: var(--text-3);
+}
+.agr-final-line {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.75;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  word-break: break-all;
+}
+
+/* ---------- 底部确认区 ---------- */
+.agr-foot {
+  flex: none;
+  padding: var(--sp-4) var(--sp-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+.agr-gate { min-width: 0; }
+.agr-prompt {
+  margin: 0 0 var(--sp-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+/* 用 .agr-overlay .agr-input 提高优先级:style.css 里全局 input[type='text'] 的
+ * 高度 / 内边距 / 边框特异性(0,1,1)高于单个类名,不压住它协议里的输入框就会停在 32px。 */
+.agr-overlay .agr-input {
+  display: block;
+  width: 100%;
+  height: var(--h-cta);
+  min-height: var(--h-cta);
+  padding: 0 var(--sp-3);
+  font-size: 13.5px;
+  border-radius: var(--r-sm);
+}
+.agr-overlay .agr-input::placeholder { color: var(--text-3); opacity: 1; }
+.agr-overlay .agr-input:focus { border-color: var(--brand); }
+.agr-overlay .agr-input:disabled {
+  background: var(--surface-3);
+  border-color: var(--line);
+  color: var(--text-disabled);
+}
+.agr-overlay .agr-input:disabled::placeholder { color: var(--text-disabled); }
+.agr-overlay .agr-input[data-state="ok"] { border-color: var(--ok); }
+.agr-foot-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+}
+.agr-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--text-3);
+}
+.agr-hint[data-state="typing"] { color: var(--text-2); }
+.agr-hint[data-state="ok"] { color: var(--ok); }
+.agr-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+.agr-btn {
+  flex: none;
+  height: var(--h-cta);
+  padding: 0 var(--sp-4);
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-3);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+}
+.agr-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-accent);
+}
+.agr-btn:active:not(:disabled) {
+  background: var(--surface-2);
+  transform: scale(0.985);
+}
+.agr-btn-primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--on-brand);
+}
+.agr-btn-primary:hover:not(:disabled) {
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+}
+.agr-btn-primary:active:not(:disabled) {
+  background: var(--brand-pressed);
+  border-color: var(--brand-pressed);
+}
+.agr-btn:disabled {
+  background: var(--surface-3);
+  color: var(--text-disabled);
+  border-color: var(--line);
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* 回看模式:已同意时的底部说明 */
+.agr-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.agr-review-state {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+/* ---------- 不同意后的退出提示 ---------- */
+.agr-bye-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text);
+}
+.agr-bye-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.8;
+  color: var(--text-2);
+}
+.agr-bye-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.agr-bye .agr-actions { margin-top: var(--sp-2); }
+
+/* ---------- 手机档:整屏协议纸,底部操作区随宽度折行 ---------- */
+@media (max-width: 720px) {
+  .agr-overlay {
+    padding: calc(env(safe-area-inset-top, 0px) + 8px) calc(env(safe-area-inset-right, 0px) + 8px) calc(env(safe-area-inset-bottom, 0px) + 8px) calc(env(safe-area-inset-left, 0px) + 8px);
+  }
+  .agr-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+  }
+  .agr-kicker { display: none; }
+  .agr-head { padding: var(--sp-3) var(--sp-4); }
+  .agr-body { padding: var(--sp-4); }
+  .agr-foot { padding: var(--sp-3) var(--sp-4); }
+  .agr-overlay .agr-input { font-size: 16px; }
+  .agr-final { padding: var(--sp-3); }
+  .agr-final-line { font-size: 15px; }
+  .agr-foot-row { flex-wrap: wrap; gap: var(--sp-2); }
+  .agr-hint { flex-basis: 100%; }
+  .agr-actions { width: 100%; margin-left: 0; }
+  .agr-gate .agr-btn { flex: 1 1 0; min-width: 0; padding: 0 var(--sp-3); }
+  .agr-bye { padding: var(--sp-5); gap: var(--sp-3); }
+  .agr-bye .agr-btn { flex: 1 1 0; min-width: 0; }
+}
+
+/* ---------- 触屏命中区:按钮不低于 38px ---------- */
+@media (pointer: coarse) {
+  .agr-btn { height: 38px; min-height: 38px; }
+  .agr-overlay .agr-input { height: 42px; min-height: 42px; }
+  .agr-close { width: 38px; height: 38px; }
+}
+
+/* ---------- 矮窗口(含手机横屏):压缩留白,保证正文永远有可滚动的高度 ---------- */
+@media (max-height: 560px) {
+  .agr-head { padding-top: var(--sp-2); padding-bottom: var(--sp-2); }
+  .agr-kicker { display: none; }
+  .agr-body { padding-top: var(--sp-3); padding-bottom: var(--sp-3); }
+  .agr-foot { padding-top: var(--sp-3); padding-bottom: var(--sp-3); }
+  .agr-prompt { margin-bottom: var(--sp-2); font-size: 11.5px; }
+  .agr-final { margin-top: var(--sp-4); padding: var(--sp-3); }
+  .agr-foot-row { margin-top: var(--sp-2); }
+  .agr-btn { height: 34px; min-height: 34px; }
+  .agr-overlay .agr-input { height: 36px; min-height: 36px; }
+  .agr-close { width: 34px; height: 34px; }
+  .agr-bye { padding: var(--sp-4); gap: var(--sp-2); }
+}
+
+/* ---------- 减少动效:去掉浮层入场与状态过渡,功能不变 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .agr-dialog, .agr-bye { animation: none; }
+  .agr-progress-fill, .agr-btn, .agr-close, .agr-input { transition: none; }
+  .agr-btn:active:not(:disabled), .agr-close:active { transform: none; }
+}

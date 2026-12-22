@@ -81,6 +81,7 @@
   text-align: right;
 }
 .settings-page .settings-value-env { font-weight: 500; letter-spacing: 0; }
+.settings-page .settings-value[data-state='hidden'] { color: var(--text-3); }
 /* 单位 / 读数提示:11.5px,等宽数字对齐 */
 .settings-page .settings-hint {
   grid-column: 1 / -1;
@@ -553,4 +554,3 @@
   .settings-page .settings-ctl .df-select { min-width: 0; }
   .settings-page .settings-ctl .df-select-btn { height: 40px; min-width: 0; }
 }
-

@@ -9,7 +9,14 @@
  *      api.gitcode.com 的 ACAO 是**动态**的:带 Origin 的请求它会给(实测页面里 fetch
  *      返回 type:'cors' 且能读到 JSON),不带 Origin 的请求(curl / PowerShell)看不到这个头 ——
  *      也就是说这条行为会随请求头、代理、网关变化,不适合当唯一通路。
- *   网页 / 手机 —— 直接 fetch:先 GitCode,任何异常都退 GitHub(ACAO: *,稳)。
+ *   桌面端主进程的第一跳是 GitCode 静态清单:读 raw.gitcode.com 上的 package.json
+ *   (版本号唯一真源),转成与发行版 API 相同的形状再交给这里 —— 匿名 API 被公共配额
+ *   限流(429)时仍能走 GitCode 的静态 CDN,附件下载也指向 GitCode 发行版地址。
+ *   静态清单失败才退 GitCode API,最后才退 GitHub。见 electron/update-manifest.cjs。
+ *   Android(Tauri)—— 桥接层同样提供 checkUpdate():Rust/JNI 用系统 HttpURLConnection
+ *   走上面同一条 GitCode 静态清单 → GitCode API → GitHub API 的顺序(见 src-tauri/src/update_probe.rs),
+ *   因为 WebView 里的 fetch 读 raw.gitcode.com 会被 CORS 挡住,原生请求不受这个限制。
+ *   纯网页版(没有桥,例如浏览器 / PWA)才在渲染层直接 fetch:先 GitCode API,任何异常都退 GitHub(ACAO: *,稳)。
  *
  *   两个接口的字段名是一致的(tag_name / name / body / assets[].browser_download_url),
  *   所以下面只有一份解析逻辑,不按平台分叉。

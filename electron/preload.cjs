@@ -16,6 +16,39 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+/* AI 软件动作只通过固定 DOM 事件协作，不向页面暴露 ipcRenderer 或任意 IPC。
+ * requestId 集合同时约束 ACK：页面只能回答主进程实际派发过的动作。 */
+const aiAppActionRequests = new Map();
+function forgetAIAppAction(requestId) {
+  const timer = aiAppActionRequests.get(requestId);
+  if (timer) clearTimeout(timer);
+  aiAppActionRequests.delete(requestId);
+}
+ipcRenderer.on('dfae:ai-app-action', (_event, payload) => {
+  if (!payload || typeof payload !== 'object' || typeof payload.requestId !== 'string' || !payload.requestId) return;
+  if (aiAppActionRequests.size >= 64) return;
+  const requestId = payload.requestId;
+  aiAppActionRequests.set(requestId, timer);
+  try {
+    window.dispatchEvent(new CustomEvent('dfae:ai-app-action', { detail: payload }));
+  } catch (e) {
+    const pending = aiAppActionRequests.has(requestId);
+    forgetAIAppAction(requestId);
+    if (pending) {
+      ipcRenderer.send('dfae:ai-app-action-result', {
+        requestId,
+        result: { ok: false, message: '软件动作事件派发失败' },
+      });
+    }
+  }
+});
+window.addEventListener('dfae:ai-app-action-result', (event) => {
+  const ack = event && event.detail;
+  if (!ack || typeof ack.requestId !== 'string' || !aiAppActionRequests.has(ack.requestId)) return;
+  forgetAIAppAction(ack.requestId);
+  ipcRenderer.send('dfae:ai-app-action-result', { requestId: ack.requestId, result: ack.result });
+});
+
 contextBridge.exposeInMainWorld('dfaeDesktop', {
   /** 固定为 true:页面可据此判断"我正跑在桌面客户端里"而不是浏览器里。 */
   isDesktop: true,
@@ -29,7 +62,7 @@ contextBridge.exposeInMainWorld('dfaeDesktop', {
   /** 在资源管理器里定位某个文件。 */
   revealFile: (file) => ipcRenderer.invoke('dfae:reveal-file', String(file)),
   /**
-   * 检查更新:主进程按 GitCode → GitHub 的顺序取最新发行版并原样返回。
+   * 检查更新:主进程按 GitCode 静态清单(raw) → GitCode API → GitHub API 的顺序取最新发行版并原样返回。
    * 为什么不让页面自己 fetch:主进程的 net.fetch 走系统代理,也没有跨域那道开关
    * (见 main.cjs 的 5b 段)。返回 { ok, source, label, release }
    * 或 { ok:false, tried:[...] },解析与版本比较都在 src/update-check.ts 里做。
@@ -251,6 +284,80 @@ contextBridge.exposeInMainWorld('dfaeIcons', {
 });
 
 /* ---------------------------------------------------------------------------
+ * AI 素材助手 / 本地 MCP 服务(window.dfaeAI)
+ *
+ * 只暴露具名方法;明文 API Key 与访问令牌由主进程保存,这里只能写入不能读回。
+ * 自检 / 布局审计模式不注入这枚桥;同时告诉渲染进程「这是自检环境」——
+ * 首次启动的用户协议门禁在这些回归模式里也跳过,否则新的门禁会遮住旧自检与截图。
+ * 正常启动(--smoke / --measure 都不带)时不暴露 dfaeTestMode,协议门禁照常生效。
+ * ------------------------------------------------------------------------- */
+const DFAE_TEST_MODE = process.argv.some((a) => a === '--smoke' || a.startsWith('--smoke=') || a === '--measure' || a.startsWith('--measure='));
+if (!DFAE_TEST_MODE) {
+  contextBridge.exposeInMainWorld('dfaeAI', {
+    /** 固定为 true:悬浮球据此判断是否运行在桌面端。 */
+    isDesktop: true,
+    /** 当前脱敏配置与 MCP 运行状态。 */
+    getState: () => ipcRenderer.invoke('dfae:ai-state'),
+    /** 拉取 OpenAI 兼容 /models 列表(可带尚未保存的 baseUrl / apiKey 试拉)。 */
+    listModels: (opts) => ipcRenderer.invoke('dfae:ai-list-models', opts || {}),
+    /** 保存 API / MCP 配置;留空的 apiKey / token 表示不修改。 */
+    saveConfig: (patch) => ipcRenderer.invoke('dfae:ai-save-config', patch || {}),
+    /** 按当前配置重启 MCP 服务(配置关闭时等价于停止)。 */
+    restartMcp: () => ipcRenderer.invoke('dfae:mcp-restart'),
+    /** OpenAI 兼容对话 + 工具调用;进度走 onProgress。 */
+    chat: (payload) => ipcRenderer.invoke('dfae:ai-chat', payload || {}),
+    /** 取消进行中的对话请求。 */
+    cancel: (requestId) => ipcRenderer.invoke('dfae:ai-cancel', String(requestId == null ? '' : requestId)),
+    /** 工具调用 / 思考阶段进度订阅;返回取消订阅函数。 */
+    onProgress: (handler) => {
+      const listener = (_e, payload) => {
+        try { handler(payload); } catch { /* 页面自己的异常不影响主进程 */ }
+      };
+      ipcRenderer.on('dfae:ai-progress', listener);
+      return () => ipcRenderer.removeListener('dfae:ai-progress', listener);
+    },
+    /** MCP 状态变化广播;返回取消订阅函数。 */
+    onMcpStatus: (handler) => {
+      const listener = (_e, payload) => {
+        try { handler(payload); } catch { /* 忽略页面异常 */ }
+      };
+      ipcRenderer.on('dfae:ai-mcp-status', listener);
+      return () => ipcRenderer.removeListener('dfae:ai-mcp-status', listener);
+    },
+  });
+} else {
+  contextBridge.exposeInMainWorld('dfaeTestMode', { skipAgreement: true });
+}
+
+/* ---------------------------------------------------------------------------
+ * QQ 邮箱验证码登录 / 授权云控(window.dfaeAuth)
+ *
+ * 与 dfaeAI 一样，自检 / 布局审计模式不注入。这里仍然只暴露具名方法：
+ * 登录令牌由主进程保管，页面拿不到 token，也拿不到任意 IPC 通道。
+ * ------------------------------------------------------------------------- */
+if (!DFAE_TEST_MODE) {
+  contextBridge.exposeInMainWorld('dfaeAuth', {
+    /** 固定为 true：页面据此判断是否启用登录门禁。 */
+    isDesktop: true,
+    /** 发送 6 位邮箱验证码。返回 { ok, message?, error?, code?, locked?, reason? }。 */
+    sendCode: (email) => ipcRenderer.invoke('dfae:auth-send-code', { email: String(email == null ? '' : email) }),
+    /** 校验验证码并保存会话。返回 { ok, email?, qq?, error?, code?, locked?, reason? }。 */
+    verifyCode: (email, code) => ipcRenderer.invoke('dfae:auth-verify-code', {
+      email: String(email == null ? '' : email),
+      code: String(code == null ? '' : code),
+    }),
+    /** 读取本地登录会话（不含令牌）。未登录返回 null。 */
+    getSession: () => ipcRenderer.invoke('dfae:auth-get-session'),
+    /** 向服务端校验登录与锁定状态。返回 { ok, email?, qq?, locked?, reason?, error?, network? }。 */
+    check: () => ipcRenderer.invoke('dfae:auth-check'),
+    /** 退出登录并清除本地会话。 */
+    logout: () => ipcRenderer.invoke('dfae:auth-logout'),
+    /** 仅封禁遮罩使用：启动卸载程序并退出本应用（仅打包版 Windows 有效）。 */
+    uninstall: () => ipcRenderer.invoke('dfae:auth-uninstall'),
+  });
+}
+
+/* ---------------------------------------------------------------------------
  * 无边框窗口控制(window.dfaeWindow)
  *
  * Windows 桌面端是无边框窗口(frame:false,见 main.cjs 的 WINDOW_CHROME),系统标题栏
@@ -291,3 +398,4 @@ if (process.platform !== 'darwin') {
     },
   });
 }
+  const timer = setTimeout(() => forgetAIAppAction(requestId), 32000);

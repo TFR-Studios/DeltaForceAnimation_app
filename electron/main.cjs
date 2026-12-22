@@ -36,6 +36,7 @@ const { app, BrowserWindow, Menu, shell, dialog, session, Notification, nativeIm
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const crypto = require('node:crypto');
 /* 应用内更新:下载流写盘 + detached 启动安装器(见 5c 段) */
 const spawn = require('node:child_process').spawn;
 const { createDownloads } = require('./downloads.cjs');
@@ -43,6 +44,9 @@ const { createDownloads } = require('./downloads.cjs');
  * 与 downloads 一样延迟到 bootstrap 里创建 —— 目录在 userData 下,ready 之前拿到的
  * 可能还不是最终位置(受 --user-data-dir 等开关影响)。 */
 const { createLogs, logDebug, logInfo, logWarn, logError } = require('./logs.cjs');
+/* 更新检查的 GitCode 静态清单:raw 上的 package.json -> 发行版形状(见 electron/update-manifest.cjs)。
+ * 匿名 API 会被公共配额限流(429),静态通道不吃那份额度,所以桌面端把它排在第一跳。 */
+const { manifestRequestUrl, releaseFromPackageJson, isNewerVersion, windowsSetupAsset } = require('./update-manifest.cjs');
 /* ---------- 本机专属模块(音频提取 / UI 图标提取)----------
  * 这两套能力(前端 src/features/audio、src/features/icons,以及这里的 electron/audio、
  * electron/icons)只在开发机源码里存在,不进公开仓库:它们读的是游戏自带的 pak,
@@ -68,6 +72,10 @@ const audioModule = optionalRequire('./audio/service.cjs');
 const iconsModule = optionalRequire('./icons/service.cjs');
 const createAudioService = audioModule ? audioModule.createAudioService : null;
 const createIconsService = iconsModule ? iconsModule.createIconsService : null;
+/* AI 素材助手与本地 MCP 服务(OpenAI 兼容对话 + 提取工具)。 */
+const { createAIService } = require('./ai.cjs');
+/* QQ 邮箱验证码登录 / 授权云控(见 electron/auth.cjs)。 */
+const { createAuthService } = require('./auth.cjs');
 
 /* ---------------------------------------------------------------------------
  * 0. 运行期常量与命令行开关
@@ -106,6 +114,10 @@ let logs = null;
 let audioService = null;
 /* UI 图标提取服务(见 electron/icons/service.cjs);同样在 bootstrap 里创建。 */
 let iconsService = null;
+/* AI 素材助手服务(见 electron/ai.cjs);在 audio/icons 之后创建,复用同一套提取能力。 */
+let aiService = null;
+/* QQ 邮箱登录 / 授权云控服务(见 electron/auth.cjs);bootstrap 里创建。 */
+let authService = null;
 
 /**
  * 主进程事件日志的便捷写法,形如 mlog('warn', '消息', '多行细节')。
@@ -685,6 +697,20 @@ async function bootstrap() {
     console.error('[logs] 初始化失败:', e);
   }
 
+  /* QQ 邮箱验证码登录 / 授权云控:自检与布局审计不创建,避免无谓的文件写入。 */
+  if (!SMOKE && !MEASURE) {
+    try {
+      authService = createAuthService({
+        app, ipcMain, net,
+        log: (level, msg, detail) => mlog(level, msg, detail),
+      });
+    } catch (e) {
+      authService = null;
+      console.error('[auth] 初始化失败:', e);
+      mlog('error', '登录服务初始化失败', e && e.stack ? e.stack : String(e));
+    }
+  }
+
   /* 音频提取服务:同样等 ready 之后创建(索引与设置都存在 userData 下)。
    * 本机没有这份源码时可选项会加载出 null —— 跳过创建,启动照旧(见文件头的 optionalRequire)。 */
   if (createAudioService) {
@@ -709,6 +735,30 @@ async function bootstrap() {
     }
   } else {
     mlog('info', '图标提取模块未随本次构建提供', 'electron/icons 缺失(本机专属模块),相关入口不会出现');
+  }
+
+  /* AI 素材助手:管理 OpenAI 兼容配置、本地 MCP 服务与工具调用循环。
+   * 自检 / 布局审计模式不自动启动 MCP,避免固定端口与测试进程互相干扰。 */
+  try {
+    aiService = createAIService({
+      userData: app.getPath('userData'),
+      version: app.getVersion(),
+      getAudio: () => audioService,
+      getIcons: () => iconsService,
+      performAppAction: (payload) => performAIAppAction(payload),
+      log: (level, msg, detail) => mlog(level, msg, detail),
+      onStatus: (status) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          try { mainWindow.webContents.send('dfae:ai-mcp-status', status); } catch (e) {}
+        }
+      },
+      autoStartMcp: !SMOKE && !MEASURE,
+    });
+    await aiService.init();
+  } catch (e) {
+    aiService = null;
+    console.error('[ai] 初始化失败:', e);
+    mlog('error', 'AI 助手初始化失败', e && e.stack ? e.stack : String(e));
   }
 
   /* 进程级异常:以前这些只在开发者工具的终端里一闪而过,打包版连终端都没有。
@@ -852,6 +902,7 @@ async function bootstrap() {
   app.on('window-all-closed', () => {
     mlog('info', '所有窗口已关闭,退出应用');
     if (server) server.close();
+    if (aiService) { try { void aiService.dispose(); } catch (e) {} }
     app.quit();
   });
 }
@@ -861,6 +912,9 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  app.on('before-quit', () => {
+    if (aiService) { try { void aiService.dispose(); } catch (e) {} }
+  });
   app.on('second-instance', () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -905,17 +959,22 @@ ipcMain.handle('dfae:info', () => ({
  * 顺带也少一道跨域开关(api.gitcode.com 的 ACAO 是动态的:带 Origin 才给,
  * 代理或网关一变就可能没有,不该把"能不能检查更新"押在这上面)。
  *
- * 顺序是 GitCode → GitHub,两个接口字段名一致(见 README「软件怎么做更新检查」),
- * 所以解析只做一次。两个都失败时把每一源的失败原因一起返回:界面上要能区分
- * "网络不可用"和"GitCode 挂了但 GitHub 顶上了",这决定了用户该不该换个时间再试。
+ * 顺序是 GitCode 静态清单 → GitCode API → GitHub API:
+ *   · 静态清单读 raw.gitcode.com 上的 package.json(版本号唯一真源),不消耗匿名 API 配额,
+ *     附件地址直接拼 GitCode 发行版下载地址 —— 国内检查更新与下载都继续走 GitCode;
+ *   · GitCode API 在静态清单暂未同步时兜底;GitHub API 只作最后的应急兜底。
+ * 静态清单比当前版本新时,先 HEAD 一下 GitCode 上的 Setup.exe 确认附件已上传:
+ * 发版流程先推版本号再打包,这样构建窗口里不会提前提示一个还下不到的版本。
+ * 所有源都失败时把每一源的失败原因一起返回,日志里能区分是哪一跳失败。
  * ------------------------------------------------------------------------- */
 const UPDATE_SOURCES = [
-  { id: 'gitcode', label: 'GitCode', url: 'https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/releases/latest' },
-  { id: 'github', label: 'GitHub', url: 'https://api.github.com/repos/TFR-Studios/DeltaForceAnimation_app/releases/latest' },
+  { id: 'gitcode', label: 'GitCode', name: 'GitCode 静态清单', via: '静态清单', staticPackage: true, url: '' },
+  { id: 'gitcode', label: 'GitCode', name: 'GitCode API', via: 'API', url: 'https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/releases/latest' },
+  { id: 'github', label: 'GitHub', name: 'GitHub API', via: 'API', url: 'https://api.github.com/repos/TFR-Studios/DeltaForceAnimation_app/releases/latest' },
 ];
 
 /** 带超时的 JSON 请求。超时用 AbortController:Promise.race 只是"不再等",请求还挂着。 */
-async function fetchReleaseJson(url, timeoutMs) {
+async function fetchReleaseJson(url, timeoutMs, extraHeaders) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs || 8000);
   try {
@@ -925,6 +984,7 @@ async function fetchReleaseJson(url, timeoutMs) {
         accept: 'application/json',
         /* GitHub 的 API 对没有 User-Agent 的请求返回 403,这里显式给一个 */
         'user-agent': 'DeltaForceAnimationEditor/' + app.getVersion(),
+        ...(extraHeaders || {}),
       },
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -934,17 +994,45 @@ async function fetchReleaseJson(url, timeoutMs) {
   }
 }
 
+/** HEAD 一下 GitCode 上的安装包,确认这个版本真的已经上传(只看状态码,不下载正文)。 */
+async function updateAssetReady(release) {
+  const asset = windowsSetupAsset(release);
+  if (!asset) return false;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await net.fetch(asset.url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: ctrl.signal,
+      headers: { 'user-agent': 'DeltaForceAnimationEditor/' + app.getVersion() },
+    });
+    try { if (res.body) await res.body.cancel(); } catch { /* HEAD 通常没有正文 */ }
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 ipcMain.handle('dfae:check-update', async () => {
   const tried = [];
   for (const src of UPDATE_SOURCES) {
+    const name = src.name || src.label;
     try {
-      const data = await fetchReleaseJson(src.url, 8000);
+      const url = src.staticPackage ? manifestRequestUrl() : src.url;
+      const raw = await fetchReleaseJson(url, src.staticPackage ? 6000 : 8000, src.staticPackage ? { 'cache-control': 'no-cache' } : null);
+      const data = src.staticPackage ? releaseFromPackageJson(raw) : raw;
       if (!data || !data.tag_name) throw new Error('返回内容里没有版本号');
-      mlog('info', '检查更新成功', src.label + ' → ' + String(data.tag_name));
+      if (src.staticPackage && isNewerVersion(data.tag_name, app.getVersion()) && !(await updateAssetReady(data))) {
+        throw new Error('GitCode 上这一版的安装包还没就绪');
+      }
+      mlog('info', '检查更新成功', src.label + ' → ' + String(data.tag_name) + (src.via ? '（' + src.via + '）' : ''));
       return { ok: true, source: src.id, label: src.label, release: data };
     } catch (e) {
-      tried.push(src.label + ': ' + ((e && e.message) || String(e)));
-      mlog('warn', '检查更新失败(' + src.label + ')', String((e && e.message) || e));
+      tried.push(name + ': ' + ((e && e.message) || String(e)));
+      mlog('warn', '检查更新失败(' + name + ')', String((e && e.message) || e));
     }
   }
   mlog('warn', '检查更新失败:所有更新源都不可用', tried.join('\n'));
@@ -1154,6 +1242,82 @@ ipcMain.handle('dfae:update-install', async (_e, arg) => {
   child.unref();
   setTimeout(() => { try { app.quit(); } catch { /* ignore */ } }, 400);
   return { ok: true };
+});
+
+/* ---------------------------------------------------------------------------
+ * 7b. 封禁后的「卸载软件」按钮
+ *
+ * 只在打包后的 Windows 应用里工作:
+ *   · NSIS 安装版:找到安装目录里的 Uninstall*.exe,延迟 2 秒后以 /S 静默运行;
+ *   · 便携版:延迟删除 PORTABLE_EXECUTABLE_FILE 指向的原始 exe。
+ * 同时清掉本机登录会话(auth-state.json),这样重装后回到登录界面而不是卡在旧会话。
+ * 先让本进程退出,再由 PowerShell 延迟执行,避免卸载器认为程序仍在运行。
+ * ------------------------------------------------------------------------- */
+function findAppUninstaller() {
+  const dir = path.dirname(process.execPath);
+  try {
+    const hit = fs.readdirSync(dir).find((name) => /^Uninstall.*\.exe$/i.test(name));
+    if (hit) return path.join(dir, hit);
+  } catch { /* 忽略 */ }
+  try {
+    const { execFileSync } = require('node:child_process');
+    const roots = [
+      'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+      'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall',
+    ];
+    for (const root of roots) {
+      let out = '';
+      try {
+        out = execFileSync('reg.exe', ['query', root, '/s', '/f', '三角洲行动动画编辑器', '/d'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+      } catch (e) {
+        out = e && e.stdout ? String(e.stdout) : '';
+      }
+      for (const line of out.split(/\r?\n/)) {
+        const m = /UninstallString\s+REG_\w+\s+(.+)$/i.exec(line.trim());
+        if (!m) continue;
+        let cmd = m[1].trim();
+        if (cmd.charAt(0) === '"') {
+          const end = cmd.indexOf('"', 1);
+          if (end > 0) cmd = cmd.slice(1, end);
+        } else {
+          cmd = cmd.split(/\s+/)[0];
+        }
+        if (/\.exe$/i.test(cmd) && fs.existsSync(cmd)) return cmd;
+      }
+    }
+  } catch { /* 忽略 */ }
+  return '';
+}
+
+ipcMain.handle('dfae:auth-uninstall', async () => {
+  if (!app.isPackaged) return { ok: false, error: '当前运行方式不支持一键卸载' };
+  if (process.platform !== 'win32') return { ok: false, error: '当前平台不支持一键卸载' };
+  try {
+    const stateFile = path.join(app.getPath('userData'), 'auth-state.json');
+    try { fs.rmSync(stateFile, { force: true }); } catch { /* 忽略 */ }
+
+    const portable = String(process.env.PORTABLE_EXECUTABLE_FILE || '');
+    let target = '';
+    let script = '';
+    if (portable && fs.existsSync(portable)) {
+      target = portable;
+      script = "Start-Sleep -Seconds 2; Remove-Item -LiteralPath '" + portable.replace(/'/g, "''") + "' -Force -ErrorAction SilentlyContinue";
+    } else {
+      const uninstaller = findAppUninstaller();
+      if (!uninstaller) return { ok: false, error: '没有找到卸载程序' };
+      target = uninstaller;
+      script = "Start-Sleep -Seconds 2; Start-Process -FilePath '" + uninstaller.replace(/'/g, "''") + "' -ArgumentList '/S' -WindowStyle Hidden";
+    }
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    const helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded], { detached: true, stdio: 'ignore', windowsHide: true });
+    helper.unref();
+    mlog('info', '已启动卸载程序', target);
+    setTimeout(() => { try { app.quit(); } catch { /* ignore */ } }, 300);
+    return { ok: true };
+  } catch (e) {
+    mlog('error', '卸载失败', e && e.stack ? e.stack : String(e));
+    return { ok: false, error: '卸载失败：' + (e && e.message ? e.message : String(e)) };
+  }
 });
 
 ipcMain.handle('dfae:open-external', (_e, url) => {
@@ -1436,6 +1600,117 @@ ipcMain.handle('dfae:icons-build-index', async () => {
   return iconsSvc().buildIndex((p) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       try { mainWindow.webContents.send('dfae:icons-progress', p); } catch (e) {}
+    }
+  });
+});
+
+/* ---------------------------------------------------------------------------
+ * 6e. AI 素材助手 / MCP 服务(渲染进程的 window.dfaeAI)
+ *
+ * 配置读写、API Key、OpenAI 兼容请求与 MCP 生命周期都在 electron/ai.cjs;
+ * 这里只转发具名 IPC 与工具调用进度。渲染进程永远拿不到明文密钥。
+ * ------------------------------------------------------------------------- */
+const aiNotReady = { ok: false, error: 'AI 助手尚未就绪' };
+
+/* AI 软件动作：主进程只做白名单校验与转发，渲染进程 ACK 才代表实际完成。 */
+const AI_APP_ACTION_TIMEOUT_MS = 30000;
+const aiAppActionPending = new Map();
+const AI_APP_PAGES = new Set(['home', 'editor', 'image', 'audio', 'icons', 'logs', 'downloads', 'settings']);
+
+function normalizeAIAppAction(input) {
+  const arg = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const action = typeof arg.action === 'string' ? arg.action : '';
+  const out = { action };
+  if (action === 'navigate') {
+    if (!AI_APP_PAGES.has(arg.page)) return { error: '目标页面无效' };
+    out.page = arg.page;
+  } else if (action === 'preview_audio' || action === 'preview_image') {
+    if (typeof arg.id !== 'string' || !arg.id.trim() || arg.id.length > 512 || /[\u0000-\u001f]/.test(arg.id)) return { error: '素材 id 无效' };
+    out.id = arg.id;
+  } else if (action === 'play_pause') {
+    if (arg.play !== undefined && typeof arg.play !== 'boolean') return { error: 'play 必须是布尔值' };
+    if (arg.play !== undefined) out.play = arg.play;
+  } else if (action === 'switch_animation') {
+    if (typeof arg.key !== 'string' || !arg.key.trim() || arg.key.length > 80 || /[\u0000-\u001f]/.test(arg.key)) return { error: '动画 key 无效' };
+    out.key = arg.key;
+  } else if (action === 'set_theme') {
+    if (arg.theme !== 'light' && arg.theme !== 'dark') return { error: '主题只能是 light 或 dark' };
+    out.theme = arg.theme;
+  } else if (action === 'list_animations') {
+    /* 只读查询：渲染进程返回动画清单，不需要额外参数。 */
+  } else {
+    return { error: '不支持的软件动作' };
+  }
+  return { payload: out };
+}
+
+function performAIAppAction(input) {
+  const normalized = normalizeAIAppAction(input);
+  if (normalized.error) return Promise.resolve({ ok: false, message: normalized.error });
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+    return Promise.resolve({ ok: false, message: '当前应用窗口不可用' });
+  }
+  const contents = win.webContents;
+  const requestId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    const finish = (result) => {
+      const pending = aiAppActionPending.get(requestId);
+      if (!pending) return;
+      aiAppActionPending.delete(requestId);
+      clearTimeout(pending.timer);
+      try { contents.removeListener('destroyed', pending.onDestroyed); } catch (e) {}
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish({ ok: false, message: '软件操作超时，未收到执行结果' }), AI_APP_ACTION_TIMEOUT_MS);
+    const onDestroyed = () => finish({ ok: false, message: '应用窗口已关闭，操作未完成' });
+    aiAppActionPending.set(requestId, { contents, finish, timer, onDestroyed });
+    contents.once('destroyed', onDestroyed);
+    try {
+      contents.send('dfae:ai-app-action', Object.assign({ requestId }, normalized.payload));
+    } catch (e) {
+      finish({ ok: false, message: '无法派发软件操作：' + String(e && e.message || e) });
+    }
+  });
+}
+
+ipcMain.on('dfae:ai-app-action-result', (event, ack) => {
+  if (!ack || typeof ack !== 'object' || typeof ack.requestId !== 'string') return;
+  const pending = aiAppActionPending.get(ack.requestId);
+  if (!pending || event.sender !== pending.contents) return;
+  const result = ack.result && typeof ack.result === 'object' && !Array.isArray(ack.result) ? ack.result : {};
+  const clean = { ok: result.ok === true, message: typeof result.message === 'string' && result.message ? result.message.slice(0, 500) : (result.ok === true ? '操作已完成' : '操作未完成') };
+  for (const key of ['page', 'id', 'animation', 'theme']) {
+    if (typeof result[key] === 'string') clean[key] = result[key].slice(0, 512);
+  }
+  if (typeof result.playing === 'boolean') clean.playing = result.playing;
+  if (Array.isArray(result.animations)) {
+    clean.animations = result.animations.slice(0, 50).map((item) => {
+      const src = item && typeof item === 'object' ? item : {};
+      const row = {
+        key: typeof src.key === 'string' ? src.key.slice(0, 80) : '',
+        label: typeof src.label === 'string' ? src.label.slice(0, 80) : '',
+      };
+      if (typeof src.no === 'number' && Number.isFinite(src.no)) row.no = src.no;
+      if (src.active === true) row.active = true;
+      return row;
+    }).filter((item) => item.key);
+  }
+  pending.finish(clean);
+});
+
+ipcMain.handle('dfae:ai-state', () => (aiService ? aiService.getState() : aiNotReady));
+ipcMain.handle('dfae:ai-list-models', async (_e, opts) => (aiService ? aiService.listModels(opts || {}) : aiNotReady));
+ipcMain.handle('dfae:ai-save-config', async (_e, patch) => (aiService ? aiService.saveConfig(patch || {}) : aiNotReady));
+ipcMain.handle('dfae:mcp-status', () => (aiService ? aiService.mcpStatus() : Object.assign({ running: false, enabled: false, port: 0, host: '127.0.0.1', endpoint: '', clients: 0, lastError: 'AI 助手尚未就绪', startedAt: 0, toolCount: 0 }, { ok: false })));
+ipcMain.handle('dfae:mcp-restart', async () => (aiService ? aiService.restartMcp() : aiNotReady));
+ipcMain.handle('dfae:ai-cancel', (_e, requestId) => (aiService ? aiService.cancel(String(requestId || '')) : aiNotReady));
+ipcMain.handle('dfae:ai-chat', async (event, payload) => {
+  if (!aiService) return Object.assign({ requestId: payload && payload.requestId ? String(payload.requestId) : '' }, aiNotReady);
+  const p = payload && typeof payload === 'object' ? payload : {};
+  return aiService.chat(p, (progress) => {
+    if (event && event.sender && !event.sender.isDestroyed()) {
+      try { event.sender.send('dfae:ai-progress', progress); } catch (e) {}
     }
   });
 });

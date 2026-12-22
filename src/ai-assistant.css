@@ -1,0 +1,1277 @@
+/* ============================================================================
+ * AI 素材助手悬浮球样式(src/ai-assistant.css)
+ * ---------------------------------------------------------------------------
+ * 只服务 #dfaiRoot / .dfai-root 子树,所有类名以 dfai- 开头。
+ *   · 沿用 Operate 界面的中性灰 + 单一交互色:所有颜色 / 圆角 / 间距 / 高度取
+ *     style.css 的语义令牌,深浅主题(:root / :root[data-theme='light'])自动跟随;
+ *     本文件不出现 hex / rgba;需要混合时用 color-mix,并在前面保留纯色兜底。
+ *   · 面板约 400 宽,最高 min(680px, calc(100vh - 96px)),右侧避开 30px 状态栏;
+ *     z-index 8500 高于内容、低于 9000 的导出 / 加载浮层。
+ *   · 图标统一由 TS 生成 24 网格、1.8 描边的内联 SVG;这里只管尺寸与颜色。
+ * ========================================================================== */
+
+.dfai-root {
+  --dfai-ball-size: 44px;
+  --dfai-ball-icon-size: 22px;
+  --dfai-ball-dot-size: 12px;
+  --dfai-ball-left: 0px;
+  --dfai-ball-top: 0px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.dfai-root *,
+.dfai-root *::before,
+.dfai-root *::after { box-sizing: border-box; }
+.dfai-root [hidden] { display: none !important; }
+.dfai-root .dfai-icon { display: block; flex: none; }
+
+/* ---------- 滚动条:统一使用 --line-strong ---------- */
+.dfai-root .dfai-scroll,
+.dfai-root .dfai-md-pre,
+.dfai-root .dfai-composer-input {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.dfai-root .dfai-scroll::-webkit-scrollbar,
+.dfai-root .dfai-md-pre::-webkit-scrollbar,
+.dfai-root .dfai-composer-input::-webkit-scrollbar {
+  width: var(--sp-2);
+  height: var(--sp-2);
+}
+.dfai-root .dfai-scroll::-webkit-scrollbar-track,
+.dfai-root .dfai-md-pre::-webkit-scrollbar-track,
+.dfai-root .dfai-composer-input::-webkit-scrollbar-track { background: transparent; }
+.dfai-root .dfai-scroll::-webkit-scrollbar-thumb,
+.dfai-root .dfai-md-pre::-webkit-scrollbar-thumb,
+.dfai-root .dfai-composer-input::-webkit-scrollbar-thumb {
+  background: var(--line-strong);
+  border-radius: var(--r-pill);
+}
+
+/* ============================================================================
+ * 1. 悬浮球
+ * ========================================================================== */
+.dfai-root .dfai-ball {
+  --dfai-ball-bg: var(--brand);
+  position: fixed;
+  left: var(--dfai-ball-left);
+  top: var(--dfai-ball-top);
+  z-index: 8500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dfai-ball-size);
+  height: var(--dfai-ball-size);
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  color: var(--on-brand);
+  background: var(--dfai-ball-bg);
+  border: 1px solid transparent;
+  border-radius: var(--r-pill);
+  box-shadow: var(--shadow-2);
+  font: inherit;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-ball:hover { background: var(--brand-hover); box-shadow: var(--shadow-3); }
+.dfai-root .dfai-ball[aria-expanded='true'] { background: var(--brand-hover); }
+.dfai-root .dfai-ball:active { background: var(--brand-pressed); transform: scale(0.96); }
+.dfai-root .dfai-ball.dfai-is-dragging {
+  cursor: grabbing;
+  transform: none;
+  transition: none;
+}
+.dfai-root .dfai-ball:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.dfai-root .dfai-ball-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dfai-ball-icon-size);
+  height: var(--dfai-ball-icon-size);
+}
+.dfai-root .dfai-ball-icon .dfai-icon { width: 100%; height: 100%; }
+.dfai-root .dfai-ball-dot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--dfai-ball-dot-size);
+  height: var(--dfai-ball-dot-size);
+  background: var(--line-accent);
+  border: 2px solid var(--surface);
+  border-radius: var(--r-pill);
+  transition: background-color var(--dur) var(--ease);
+}
+.dfai-root .dfai-ball-dot[data-online='true'] { background: var(--ok); }
+
+/* ---------- 悬浮球右键菜单 ---------- */
+.dfai-root .dfai-context-menu {
+  position: fixed;
+  z-index: 8600;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 156px;
+  padding: var(--sp-1);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-3);
+}
+.dfai-root .dfai-context-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 var(--sp-2);
+  margin: 0;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-context-item:hover,
+.dfai-root .dfai-context-item:focus-visible {
+  background: var(--surface-hover);
+  outline: none;
+}
+.dfai-root .dfai-context-item:focus-visible { box-shadow: inset 0 0 0 1px var(--focus); }
+.dfai-root .dfai-context-item:active { background: var(--surface-3); }
+.dfai-root .dfai-context-item:last-child { color: var(--text); }
+
+/* ============================================================================
+ * 2. 面板外壳与入场(一次性,减少动效下关闭)
+ * ========================================================================== */
+.dfai-root .dfai-panel {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 8500;
+  display: flex;
+  flex-direction: column;
+  width: 400px;
+  min-width: 0;
+  min-height: 0;
+  max-width: calc(100vw - var(--sp-4));
+  height: min(680px, calc(100vh - 96px));
+  max-height: calc(100vh - var(--sp-4));
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-3);
+  transform-origin: bottom right;
+}
+.dfai-root .dfai-panel.dfai-is-entering { animation: dfai-panel-in 180ms var(--ease-out) both; }
+.dfai-root .dfai-panel.dfai-is-resizing { user-select: none; }
+@keyframes dfai-panel-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 面板缩放把手:由 TS 按球的位置决定放在哪一角(远离球的一角,拖动时跟随指针) */
+.dfai-root .dfai-resize-handle {
+  position: absolute;
+  z-index: 6;
+  width: 22px;
+  height: 22px;
+  color: var(--text-3);
+  cursor: nwse-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dfai-root .dfai-resize-handle::before {
+  content: '';
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 0 solid var(--line-accent);
+  opacity: 0.85;
+  transition: border-color var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-resize-handle:hover::before,
+.dfai-root .dfai-resize-handle:focus-visible::before { border-color: var(--text-2); opacity: 1; }
+.dfai-root .dfai-resize-handle:focus-visible { outline: 2px solid var(--focus); outline-offset: -3px; border-radius: var(--r-sm); }
+.dfai-root .dfai-panel[data-resize-x='right'][data-resize-y='bottom'] .dfai-resize-handle { right: 0; bottom: 0; cursor: nwse-resize; }
+.dfai-root .dfai-panel[data-resize-x='right'][data-resize-y='top'] .dfai-resize-handle { right: 0; top: 0; cursor: nesw-resize; }
+.dfai-root .dfai-panel[data-resize-x='left'][data-resize-y='bottom'] .dfai-resize-handle { left: 0; bottom: 0; cursor: nesw-resize; }
+.dfai-root .dfai-panel[data-resize-x='left'][data-resize-y='top'] .dfai-resize-handle { left: 0; top: 0; cursor: nwse-resize; }
+.dfai-root .dfai-panel[data-resize-x='right'][data-resize-y='bottom'] .dfai-resize-handle::before { right: 5px; bottom: 5px; border-right-width: 2px; border-bottom-width: 2px; border-bottom-right-radius: 3px; }
+.dfai-root .dfai-panel[data-resize-x='right'][data-resize-y='top'] .dfai-resize-handle::before { right: 5px; top: 5px; border-right-width: 2px; border-top-width: 2px; border-top-right-radius: 3px; }
+.dfai-root .dfai-panel[data-resize-x='left'][data-resize-y='bottom'] .dfai-resize-handle::before { left: 5px; bottom: 5px; border-left-width: 2px; border-bottom-width: 2px; border-bottom-left-radius: 3px; }
+.dfai-root .dfai-panel[data-resize-x='left'][data-resize-y='top'] .dfai-resize-handle::before { left: 5px; top: 5px; border-left-width: 2px; border-top-width: 2px; border-top-left-radius: 3px; }
+
+/* ============================================================================
+ * 3. 头部
+ * ========================================================================== */
+.dfai-root .dfai-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dfai-root .dfai-header:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.dfai-root .dfai-panel.dfai-is-moving { user-select: none; }
+.dfai-root .dfai-panel.dfai-is-moving .dfai-header { cursor: grabbing; }
+.dfai-root .dfai-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: calc(var(--h-ctl) - var(--sp-1));
+  height: calc(var(--h-ctl) - var(--sp-1));
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+.dfai-root .dfai-head-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dfai-root .dfai-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+.dfai-root .dfai-subtitle {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-head-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.dfai-root .dfai-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--h-ctl);
+  height: var(--h-ctl);
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  color: var(--text-2);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-icon-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line);
+}
+.dfai-root .dfai-icon-btn:active:not(:disabled) {
+  background: var(--surface-3);
+  transform: scale(0.94);
+}
+.dfai-root .dfai-icon-btn[aria-pressed='true'] {
+  color: var(--text);
+  background: var(--brand-subtle);
+  border-color: var(--line-strong);
+}
+.dfai-root .dfai-icon-btn:disabled {
+  color: var(--text-disabled);
+  background: transparent;
+  border-color: transparent;
+  cursor: not-allowed;
+}
+
+/* ============================================================================
+ * 4. 通用原生按钮 / 输入框 / 开关(显式覆盖全局 button / input 规则)
+ * ========================================================================== */
+.dfai-root .dfai-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  flex: none;
+  height: var(--h-ctl);
+  min-width: 0;
+  padding: 0 var(--sp-3);
+  margin: 0;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line-accent);
+}
+.dfai-root .dfai-btn:active:not(:disabled) {
+  background: var(--surface-3);
+  transform: scale(0.985);
+}
+.dfai-root .dfai-btn--secondary {
+  color: var(--text);
+  background: var(--surface-2);
+  border-color: var(--line-strong);
+}
+.dfai-root .dfai-btn-label { display: inline; line-height: 1; }
+.dfai-root .dfai-btn--primary {
+  color: var(--on-brand);
+  background: var(--brand);
+  border-color: var(--brand);
+}
+.dfai-root .dfai-btn--primary:hover:not(:disabled) {
+  color: var(--on-brand);
+  background: var(--brand-hover);
+  border-color: var(--brand-hover);
+}
+.dfai-root .dfai-btn--primary:active:not(:disabled) {
+  color: var(--on-brand);
+  background: var(--brand-pressed);
+  border-color: var(--brand-pressed);
+}
+.dfai-root .dfai-btn--ghost {
+  color: var(--text-2);
+  background: transparent;
+  border-color: transparent;
+}
+.dfai-root .dfai-btn--ghost:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--surface-hover);
+  border-color: var(--line);
+}
+.dfai-root .dfai-btn--xs {
+  gap: var(--sp-1);
+  height: var(--h-sm);
+  padding: 0 var(--sp-2);
+  font-size: 11.5px;
+}
+.dfai-root .dfai-btn:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+  transform: none;
+}
+/* “清除”二段态:未上膛是普通小按钮,点一次后变危险浅底,再点为撤销 */
+.dfai-root .dfai-btn.dfai-clear-btn.dfai-is-armed:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-color: var(--line-strong);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--line-strong));
+}
+.dfai-root .dfai-btn.dfai-clear-btn.dfai-is-armed:hover:not(:disabled) {
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-color: var(--danger);
+}
+
+/* 焦点环统一走 :focus-visible,不写 border-radius(让 outline 贴合圆角) */
+.dfai-root .dfai-btn:focus-visible,
+.dfai-root .dfai-icon-btn:focus-visible,
+.dfai-root .dfai-suggestion:focus-visible,
+.dfai-root .dfai-input:focus-visible,
+.dfai-root .dfai-composer-input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.dfai-root .dfai-input {
+  display: block;
+  width: 100%;
+  height: var(--h-ctl);
+  min-height: var(--h-ctl);
+  min-width: 0;
+  padding: 0 var(--sp-2);
+  margin: 0;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  -webkit-appearance: none;
+  appearance: none;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+.dfai-root .dfai-input::placeholder,
+.dfai-root .dfai-composer-input::placeholder { color: var(--text-3); opacity: 1; }
+.dfai-root .dfai-input:hover:not(:disabled) { border-color: var(--line-accent); }
+.dfai-root .dfai-input:disabled {
+  color: var(--text-disabled);
+  background: var(--surface-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+.dfai-root .dfai-input--port {
+  width: calc(var(--h-ctl) * 4);
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.dfai-root .dfai-input--port::-webkit-inner-spin-button,
+.dfai-root .dfai-input--port::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* 模型选择:输入框 + 拉取按钮一行;拉取成功后出现原生下拉框 */
+.dfai-root .dfai-model-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dfai-root .dfai-model-row .dfai-input {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+.dfai-root .dfai-fetch-models {
+  flex: 0 0 auto;
+  padding: 0 var(--sp-2);
+}
+.dfai-root .dfai-model-select {
+  cursor: pointer;
+  -webkit-appearance: menulist;
+  appearance: auto;
+}
+.dfai-root .dfai-model-select:disabled { cursor: not-allowed; }
+.dfai-root .dfai-model-select option {
+  color: var(--text);
+  background: var(--surface-2);
+}
+.dfai-root .dfai-model-status {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-model-status:empty { display: none; }
+.dfai-root .dfai-model-status[data-state='ok'] { color: var(--ok); }
+.dfai-root .dfai-model-status[data-state='error'] { color: var(--danger); }
+
+/* ---------- MCP 启用开关(与设置页同一口径:轨道 36×18,滑块 14) ---------- */
+.dfai-root .dfai-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 7px 0;
+  margin: -7px 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.dfai-root .dfai-switch-input {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.dfai-root .dfai-switch-track {
+  position: relative;
+  display: block;
+  width: 36px;
+  height: 18px;
+  background: var(--surface-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  pointer-events: none;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+.dfai-root .dfai-switch-knob {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 14px;
+  height: 14px;
+  background: var(--text-3);
+  border-radius: var(--r-pill);
+  transition:
+    transform var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+.dfai-root .dfai-switch:hover .dfai-switch-track { border-color: var(--line-accent); }
+.dfai-root .dfai-switch:hover .dfai-switch-knob { background: var(--text-2); }
+.dfai-root .dfai-switch-input:checked + .dfai-switch-track {
+  background: var(--brand);
+  border-color: transparent;
+}
+.dfai-root .dfai-switch-input:checked + .dfai-switch-track .dfai-switch-knob {
+  background: var(--on-brand);
+  transform: translateX(18px);
+}
+.dfai-root .dfai-switch:hover .dfai-switch-input:checked + .dfai-switch-track { background: var(--brand-hover); }
+.dfai-root .dfai-switch-input:active:not(:disabled) + .dfai-switch-track .dfai-switch-knob { transform: scale(0.86); }
+.dfai-root .dfai-switch-input:active:not(:disabled):checked + .dfai-switch-track .dfai-switch-knob {
+  transform: translateX(18px) scale(0.86);
+}
+.dfai-root .dfai-switch-input:focus-visible + .dfai-switch-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.dfai-root .dfai-switch-input:disabled { cursor: not-allowed; }
+.dfai-root .dfai-switch-input:disabled + .dfai-switch-track {
+  background: var(--surface-3);
+  border-color: var(--line);
+  cursor: not-allowed;
+}
+.dfai-root .dfai-switch-input:disabled + .dfai-switch-track .dfai-switch-knob { background: var(--text-disabled); }
+
+/* ============================================================================
+ * 5. 状态错误条 / API 提示条
+ * ========================================================================== */
+.dfai-root .dfai-state-error {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-bottom: 1px solid var(--line);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.dfai-root .dfai-state-error > .dfai-icon { color: var(--danger); }
+.dfai-root .dfai-state-error-text {
+  flex: 1 1 150px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dfai-root .dfai-state-error-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-left: auto;
+}
+.dfai-root .dfai-state-error .dfai-btn--ghost { color: var(--text); }
+.dfai-root .dfai-api-notice {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--text);
+  background: var(--warn-subtle);
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.dfai-root .dfai-api-notice > .dfai-icon { color: var(--warn); }
+.dfai-root .dfai-api-notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ============================================================================
+ * 6. 对话视图
+ * ========================================================================== */
+.dfai-root .dfai-chat-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dfai-root .dfai-thread-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--surface);
+}
+
+/* ---------- 空态:一句引导 + 四条可点建议 ---------- */
+.dfai-root .dfai-empty {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-4);
+}
+.dfai-root .dfai-empty-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+.dfai-root .dfai-empty-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--h-ctl) + var(--sp-1));
+  height: calc(var(--h-ctl) + var(--sp-1));
+  color: var(--text-2);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.dfai-root .dfai-empty-guide {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.dfai-root .dfai-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.dfai-root .dfai-suggestion {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: calc(var(--h-ctl) + var(--sp-2));
+  padding: var(--sp-2) var(--sp-3);
+  margin: 0;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    color var(--dur) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.dfai-root .dfai-suggestion .dfai-icon { color: var(--text-3); transition: color var(--dur) var(--ease); }
+.dfai-root .dfai-suggestion:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--line-accent);
+}
+.dfai-root .dfai-suggestion:hover:not(:disabled) .dfai-icon { color: var(--text); }
+.dfai-root .dfai-suggestion:active:not(:disabled) {
+  background: var(--surface-3);
+  transform: scale(0.995);
+}
+
+/* ---------- 消息 ---------- */
+.dfai-root .dfai-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+}
+.dfai-root .dfai-msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+.dfai-root .dfai-msg--user { align-items: flex-end; }
+.dfai-root .dfai-msg--assistant { align-items: flex-start; gap: var(--sp-1); }
+.dfai-root .dfai-bubble {
+  min-width: 0;
+  max-width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-bubble--user {
+  max-width: 86%;
+  color: var(--text);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  border-bottom-right-radius: var(--r-sm);
+  white-space: pre-wrap;
+}
+.dfai-root .dfai-bubble--assistant {
+  align-self: flex-start;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-top-left-radius: var(--r-sm);
+}
+
+/* ---------- 工具调用轨迹(小行,位于正文上方) ---------- */
+.dfai-root .dfai-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-width: 100%;
+}
+.dfai-root .dfai-trace-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  max-width: 100%;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.dfai-root .dfai-trace-icon { margin-top: 2px; }
+.dfai-root .dfai-trace-item[data-state='ok'] .dfai-trace-icon { color: var(--ok); }
+.dfai-root .dfai-trace-item[data-state='fail'] .dfai-trace-icon { color: var(--danger); }
+.dfai-root .dfai-trace-item[data-state='pending'] .dfai-trace-icon { color: var(--text-3); }
+.dfai-root .dfai-trace-text {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dfai-root .dfai-trace-label { color: var(--text-2); }
+.dfai-root .dfai-trace-summary { margin-left: var(--sp-1); color: var(--text-3); }
+
+/* ---------- 请求中的助手占位 ---------- */
+.dfai-root .dfai-pending { color: var(--text-2); }
+.dfai-root .dfai-pending-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.dfai-root .dfai-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--text-3);
+}
+.dfai-root .dfai-pending-text {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.dfai-root .dfai-pending-error {
+  margin: var(--sp-1) 0 0;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.dfai-root .dfai-spin { animation: dfai-spin 0.9s linear infinite; }
+@keyframes dfai-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+/* ---------- 失败 / 已停止 ---------- */
+.dfai-root .dfai-error-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  color: var(--danger);
+  background: var(--danger-subtle);
+  border-color: var(--line);
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--line));
+}
+.dfai-root .dfai-error-box--stopped {
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-color: var(--line);
+}
+.dfai-root .dfai-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dfai-root .dfai-error-icon { margin-top: 2px; }
+.dfai-root .dfai-retry-btn { align-self: flex-start; }
+.dfai-root .dfai-error-text {
+  min-width: 0;
+  color: inherit;
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 安全轻量 Markdown ---------- */
+.dfai-root .dfai-md {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text);
+}
+.dfai-root .dfai-md > :first-child { margin-top: 0; }
+.dfai-root .dfai-md > :last-child { margin-bottom: 0; }
+.dfai-root .dfai-md strong { color: var(--text); font-weight: 700; }
+.dfai-root .dfai-md .dfai-link {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.dfai-root .dfai-md .dfai-link:hover { color: var(--brand-hover); }
+.dfai-root .dfai-md .dfai-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+/* 点击对话链接后的轻提示：浮在面板内，面板保持展开；无动效，2.4 秒后由脚本隐藏 */
+.dfai-root .dfai-link-toast {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--h-ctl) + var(--sp-4));
+  z-index: 7;
+  max-width: calc(100% - var(--sp-4) * 2);
+  padding: var(--sp-1) var(--sp-3);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-2);
+  transform: translateX(-50%);
+}
+.dfai-root .dfai-md .dfai-md-code {
+  padding: 1px var(--sp-1);
+  color: var(--text);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-md .dfai-md-pre {
+  max-width: 100%;
+  margin: var(--sp-2) 0;
+  padding: var(--sp-2) var(--sp-3);
+  overflow-x: auto;
+  color: var(--text);
+  background: var(--surface-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+}
+.dfai-root .dfai-md .dfai-md-pre code {
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  white-space: inherit;
+}
+.dfai-root .dfai-md-empty {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+/* ---------- 输入区 ---------- */
+.dfai-root .dfai-composer {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-3);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.dfai-root .dfai-composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dfai-root .dfai-composer-input {
+  display: block;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: var(--h-ctl);
+  min-height: var(--h-ctl);
+  max-height: calc(var(--h-ctl) * 3);
+  padding: var(--sp-1) var(--sp-2);
+  margin: 0;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: hidden;
+  -webkit-appearance: none;
+  appearance: none;
+  transition:
+    border-color var(--dur) var(--ease),
+    background-color var(--dur) var(--ease);
+}
+.dfai-root .dfai-composer-input:hover:not(:disabled) { border-color: var(--line-accent); }
+.dfai-root .dfai-composer-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.dfai-root .dfai-composer-hint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+/* ============================================================================
+ * 7. 设置视图
+ * ========================================================================== */
+.dfai-root .dfai-settings-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dfai-root .dfai-settings-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 var(--sp-4);
+  background: var(--surface);
+}
+.dfai-root .dfai-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: var(--sp-4) 0;
+}
+.dfai-root .dfai-form + .dfai-form { border-top: 1px solid var(--line); }
+.dfai-root .dfai-ball-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4) 0;
+  border-bottom: 1px solid var(--line);
+}
+.dfai-root .dfai-range {
+  display: block;
+  width: 100%;
+  margin: 0;
+}
+.dfai-root .dfai-range-value {
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.dfai-root .dfai-ball-reset-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--sp-2);
+}
+.dfai-root .dfai-input--rounds {
+  flex: 0 0 120px;
+  width: 120px;
+  max-width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.dfai-root .dfai-section-title {
+  margin: 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+}
+.dfai-root .dfai-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  min-width: 0;
+}
+.dfai-root .dfai-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--h-sm);
+}
+.dfai-root .dfai-field-label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.dfai-root .dfai-help {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.dfai-root .dfai-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-height: var(--h-ctl);
+}
+.dfai-root .dfai-form-status {
+  flex: 1 1 120px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-form-status[data-state='ok'] { color: var(--ok); }
+.dfai-root .dfai-form-status[data-state='warn'] { color: var(--warn); }
+.dfai-root .dfai-form-status[data-state='error'] { color: var(--danger); }
+.dfai-root .dfai-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  min-height: var(--h-ctl);
+}
+.dfai-root .dfai-switch-label {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+/* ---------- MCP 状态读数 / endpoint / 复制 ---------- */
+.dfai-root .dfai-mcp-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--line);
+}
+.dfai-root .dfai-mcp-state {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dfai-root .dfai-status-dot {
+  flex: none;
+  width: var(--sp-2);
+  height: var(--sp-2);
+  margin-top: calc(var(--sp-1) + 1px);
+  background: var(--line-accent);
+  border-radius: var(--r-pill);
+}
+.dfai-root .dfai-status-dot[data-online='true'] { background: var(--ok); }
+.dfai-root .dfai-mcp-state-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-mcp-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.dfai-root .dfai-mcp-counts {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.dfai-root .dfai-endpoint-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dfai-root .dfai-endpoint {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--sp-2);
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.dfai-root .dfai-endpoint[data-empty='true'] { color: var(--text-2); }
+.dfai-root .dfai-copy-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.dfai-root .dfai-copy-hint {
+  min-height: var(--sp-4);
+  margin: 0;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.dfai-root .dfai-copy-hint[data-state='ok'] { color: var(--ok); }
+.dfai-root .dfai-copy-hint[data-state='error'] { color: var(--danger); }
+.dfai-root .dfai-settings-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.dfai-root .dfai-back-btn { flex: 1 1 auto; }
+
+/* ============================================================================
+ * 8. 窄窗微调(面板本身已用 max-width 约束,不溢出视口)
+ * ========================================================================== */
+@media (max-width: 420px) {
+  .dfai-root .dfai-composer { padding: var(--sp-2) var(--sp-3) var(--sp-3); }
+  .dfai-root .dfai-send,
+  .dfai-root .dfai-stop { padding: 0 var(--sp-2); }
+}
+
+/* ============================================================================
+ * 9. 减少动效:关闭入场、旋转与按压反馈,信息仍由文字 / 颜色 / aria 状态给出
+ * ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .dfai-root .dfai-panel.dfai-is-entering { animation: none; }
+  .dfai-root .dfai-spin { animation: none; }
+  .dfai-root .dfai-ball,
+  .dfai-root .dfai-btn,
+  .dfai-root .dfai-icon-btn,
+  .dfai-root .dfai-suggestion,
+  .dfai-root .dfai-context-item,
+  .dfai-root .dfai-input,
+  .dfai-root .dfai-composer-input,
+  .dfai-root .dfai-switch-track,
+  .dfai-root .dfai-switch-knob,
+  .dfai-root .dfai-ball-dot { transition: none; }
+  .dfai-root .dfai-ball:active,
+  .dfai-root .dfai-btn:active:not(:disabled),
+  .dfai-root .dfai-icon-btn:active:not(:disabled),
+  .dfai-root .dfai-suggestion:active:not(:disabled) { transform: none; }
+}

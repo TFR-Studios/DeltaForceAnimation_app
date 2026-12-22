@@ -1,7 +1,7 @@
 {
   "name": "delta-force-animation-editor-desktop",
   "private": true,
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "三角洲行动动画编辑器 · Windows 桌面版(Electron):内置十套游戏动画的 Lottie 预览 / 编辑 / 视频导出",
   "author": "TFR-Studios",
   "license": "GPL-3.0",
@@ -16,6 +16,9 @@
     "app:dev": "node scripts/dev-app.mjs",
     "app:smoke": "electron . --smoke --smoke-out=release/smoke",
     "app:smoke:export": "electron . --smoke --smoke-export=mp4 --smoke-out=release/smoke-export",
+    "check:ai": "node tools/check-ai-mcp.mjs",
+    "verify:ai": "node tools/verify-ai-assistant.mjs",
+    "verify:ai:electron": "node tools/verify-ai-electron.mjs",
     "icons": "electron electron/make-icons.mjs",
     "icons:app": "electron scripts/build-app-icons.mjs",
     "dist": "npm run build && electron-builder --win --x64 && node scripts/clean-release.mjs",

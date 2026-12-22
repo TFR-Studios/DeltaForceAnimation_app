@@ -570,14 +570,29 @@ GITCODE_TOKEN=xxx node scripts/publish-to-gitcode.mjs v1.0.3 release-assets
 
 ### 软件怎么做更新检查
 
-GitCode 的接口**不用登录就能读**,直接问它「最新发行版是哪个」:
+桌面端优先读 **GitCode 静态清单**:raw 通道上的 `package.json` 里带着当前版本号(唯一真源),
+不需要登录、也不消耗 `api.gitcode.com` 的匿名 API 配额:
+
+```
+GET https://raw.gitcode.com/TFR-Studios/DeltaForceAnimation_app/raw/main/package.json?t=<时间戳>
+```
+
+主进程把版本号转成与发行版接口一致的形状,四个安装包的下载地址直接拼成 GitCode 发行版的
+`releases/download/v<版本>/<文件名>` —— 检查更新与 Windows 应用内下载都继续走 GitCode。
+静态清单比当前版本新时,会先 HEAD 一次 GitCode 上的 Setup.exe,确认附件已上传(避开"版本号先推、
+安装包还在打"的窗口)。静态清单失败才退 GitCode 匿名 API:
 
 ```
 GET https://api.gitcode.com/api/v5/repos/TFR-Studios/DeltaForceAnimation_app/releases/latest
 ```
 
-返回里带着版本号(`tag_name`)和每个安装包的下载地址(`assets[].browser_download_url`)。
-字段名与 GitHub 一致,所以两端的解析逻辑可以共用一套。
+> GitCode 的匿名 API 走公共机器人账号配额,被限流时会返回 HTTP 429(日志里是
+> `检查更新失败(GitCode API)  HTTP 429`,以前日志里写作 `GitCode`)。这时桌面端仍然优先用
+> 静态清单;静态清单也连不上才退 GitHub API(最后兜底)。Android 端由 Tauri 的 Rust/JNI 原生
+> `dfae_check_update` 走同一顺序(HttpURLConnection 不走 WebView 的 CORS,也不吃匿名 API 配额,
+> 见 `src-tauri/src/update_probe.rs` / `update_manifest.rs`)。只有纯网页版没有主进程 / 原生代发,
+> 仍是 GitCode API → GitHub API。解析与版本比较在 `src/update-check.ts`,桌面静态清单转换在
+> `electron/update-manifest.cjs`。
 
 > **两个平台的更新方式不一样**:
 > Windows 可以做成真·自动更新(下载新 exe 替换自己);

@@ -186,6 +186,11 @@ function buildDfSelect(sel: HTMLSelectElement): void {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'df-select-btn';
+  /* 必须保持原生按钮:ui-upgrade 模块顶层先 buildDfSelect,随后 main.ts 启动前
+   * upgradeButtons() 会把所有未标 data-df-native 的原生 button 换成 fluent-button。
+   * 一旦被换掉,这里绑在旧 btn 上的 click、同步与定位引用全部落空 —— 动画编辑器里
+   * 首屏就存在的下拉会「看得见但点不动」。自绘下拉的按钮样式本就由 .df-select-btn 接管。 */
+  btn.setAttribute('data-df-native', '');
   btn.setAttribute('aria-haspopup', 'listbox');
   btn.setAttribute('aria-expanded', 'false');
   const label = document.createElement('span');
@@ -252,10 +257,22 @@ function buildDfSelect(sel: HTMLSelectElement): void {
   function place(): void {
     const r = btn.getBoundingClientRect();
     pop.style.minWidth = `${Math.round(Math.max(r.width, 136))}px`;
-    pop.style.left = `${Math.round(r.left)}px`;
+    /* 弹层是 fixed 定位,必须自己夹在视口内:侧栏右缘的「对齐」下拉若贴着按钮左边
+     * 展开,右侧会被视口裁掉一截,选项看得见却点不到。上下同理,下方放不下优先翻到
+     * 上方,再兜底夹紧。 */
+    const margin = 8;
+    const w = pop.offsetWidth;
     const h = pop.offsetHeight;
-    const up = window.innerHeight - r.bottom < h + 8 && r.top > h + 8;
-    pop.style.top = `${Math.round(up ? r.top - h - 4 : r.bottom + 4)}px`;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const left = Math.min(Math.max(margin, r.left), Math.max(margin, vw - w - margin));
+    const below = vh - margin - (r.bottom + 4);
+    const above = r.top - 4 - margin;
+    const up = below < h && above > below;
+    const rawTop = up ? r.top - h - 4 : r.bottom + 4;
+    const top = Math.min(Math.max(margin, rawTop), Math.max(margin, vh - h - margin));
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
     pop.classList.toggle('is-up', up);
   }
   function renderList(): void {
@@ -332,7 +349,12 @@ function buildDfSelect(sel: HTMLSelectElement): void {
     else if (e.key === 'End') { e.preventDefault(); focusOpt(n - 1); }
     else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); choose(cur < 0 ? sel.selectedIndex : cur); }
     else if (e.key === 'Escape') { e.preventDefault(); closePop(); btn.focus(); }
-    else if (e.key === 'Tab') closePop();
+    else if (e.key === 'Tab') {
+      /* 焦点此刻在即将隐藏的 li 上,只 closePop() 会让浏览器把焦点丢到 body。
+       * 先把焦点还给按钮,再让默认的 Tab / Shift+Tab 从按钮继续走到相邻控件。 */
+      closePop();
+      btn.focus({ preventScroll: true });
+    }
   });
   /* 外点 / 滚动 / 改窗口即关:浮层是 fixed 定位,不跟着内容走,留着只会悬空。 */
   document.addEventListener('pointerdown', (e) => {
@@ -340,8 +362,19 @@ function buildDfSelect(sel: HTMLSelectElement): void {
     if (pop.hidden || wrap.contains(t) || pop.contains(t)) return;
     closePop();
   }, true);
+  /* 键盘把焦点移出下拉(如 Ctrl+K 打开画廊、Tab 到别处)时同样关闭,避免浮层
+   * 留在已打开模态的背后,关掉模态后又突然重新出现。 */
+  document.addEventListener('focusin', (e) => {
+    const t = e.target as Node | null;
+    if (pop.hidden || !t || wrap.contains(t) || pop.contains(t)) return;
+    closePop();
+  });
   const closeIfOpen = (): void => closePop();
-  window.addEventListener('scroll', closeIfOpen, true);
+  /* 捕获阶段的 scroll 也会收到下拉列表自己的滚动:列表超过 8 项时滚动选项不应把弹层关掉。 */
+  window.addEventListener('scroll', (e) => {
+    if (e.target instanceof Node && pop.contains(e.target)) return;
+    closeIfOpen();
+  }, true);
   window.addEventListener('resize', closeIfOpen);
 
   syncAll();
